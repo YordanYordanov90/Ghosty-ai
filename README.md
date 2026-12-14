@@ -69,7 +69,7 @@ Ghosty AI turns a natural language description into a shared, editable system de
 ### Authentication & Projects
 - Clerk-powered sign-in / sign-up with dark-themed marketing panel
 - Route protection via Clerk middleware (`proxy.ts`); all editor routes are private by default
-- Project CRUD (create, rename, archive, delete) with Drizzle-backed persistence
+- Project CRUD (create, rename, delete) with Drizzle-backed persistence
 - Collaborator invite and access management (owner + collaborator roles by email)
 
 ### Collaborative Canvas
@@ -120,7 +120,7 @@ ghosty-ai/
 │   ├── auth/                 # Auth layout shells + marketing panel
 │   ├── editor/               # All editor UI (nav, sidebar, canvas, AI panel, dialogs)
 │   └── ui/                   # shadcn/ui primitives (do not hand-edit)
-├── context/                  # Product and architecture documentation
+├── docs/                     # Product brief and system architecture
 ├── drizzle/
 │   ├── schema.ts             # Drizzle table definitions
 │   └── migrations/           # Generated SQL migration files (tracked in git)
@@ -183,7 +183,7 @@ Edit `.env.local` with your credentials. All variables are required for full fun
 | `TRIGGER_PROJECT_REF` | Trigger.dev project reference | Trigger.dev Cloud → Project settings |
 | `OPENAI_API_KEY` | OpenAI API key | [OpenAI Platform](https://platform.openai.com/api-keys) |
 
-> **Note:** `LIVEBLOCKS_SECRET_KEY` and `OPENAI_API_KEY` must also be set in the **Trigger.dev environment variables** for background workers to access them.
+See [Background Workers](#background-workers-triggerdev) for separate worker configuration.
 
 ---
 
@@ -247,21 +247,23 @@ npm run trigger:deploy
 | `design-agent` | `trigger/design-agent.ts` | Generates canvas nodes + edges from a user prompt |
 | `generate-spec` | `trigger/generate-spec.ts` | Converts canvas snapshot into a Markdown spec |
 
-> Both tasks require `OPENAI_API_KEY` and `LIVEBLOCKS_SECRET_KEY` to be set in the Trigger.dev project environment variables.
+> Configure `OPENAI_API_KEY` and `LIVEBLOCKS_SECRET_KEY` in Trigger.dev. The spec worker also needs `DATABASE_URL` and `BLOB_READ_WRITE_TOKEN` to persist its output.
 
 ---
 
 ## API Reference
 
+A member is the owner or a collaborator. The editor loads shared projects separately on the server.
+
 ### Projects
 
 | Method | Route | Auth | Description |
 |---|---|---|---|
-| `GET` | `/api/projects` | Owner | List owned + shared projects |
-| `POST` | `/api/projects` | Owner | Create a project |
+| `GET` | `/api/projects` | Signed in | List owned projects |
+| `POST` | `/api/projects` | Signed in | Create a project |
 | `PATCH` | `/api/projects/[projectId]` | Owner | Rename / update a project |
 | `DELETE` | `/api/projects/[projectId]` | Owner | Delete a project |
-| `GET` | `/api/projects/[projectId]/collaborators` | Owner | List collaborators |
+| `GET` | `/api/projects/[projectId]/collaborators` | Member | List collaborators |
 | `POST` | `/api/projects/[projectId]/collaborators` | Owner | Add collaborator by email |
 | `DELETE` | `/api/projects/[projectId]/collaborators` | Owner | Remove collaborator |
 
@@ -269,61 +271,40 @@ npm run trigger:deploy
 
 | Method | Route | Auth | Description |
 |---|---|---|---|
-| `GET` | `/api/projects/[projectId]/canvas` | Collaborator | Load saved canvas JSON |
-| `PUT` | `/api/projects/[projectId]/canvas` | Collaborator | Save canvas JSON to Vercel Blob |
+| `GET` | `/api/projects/[projectId]/canvas` | Member | Load saved canvas JSON |
+| `PUT` | `/api/projects/[projectId]/canvas` | Member | Save canvas JSON to Vercel Blob |
 
 ### Specs
 
 | Method | Route | Auth | Description |
 |---|---|---|---|
-| `GET` | `/api/projects/[projectId]/specs` | Collaborator | List generated specs |
-| `GET` | `/api/projects/[projectId]/specs/[specId]` | Collaborator | Get spec Markdown content |
-| `GET` | `/api/projects/[projectId]/specs/[specId]/download` | Collaborator | Download spec as `.md` |
+| `GET` | `/api/projects/[projectId]/specs` | Member | List generated specs |
+| `GET` | `/api/projects/[projectId]/specs/[specId]` | Member | Get spec Markdown content |
+| `GET` | `/api/projects/[projectId]/specs/[specId]/download` | Member | Download spec as `.md` |
 
 ### AI
 
 | Method | Route | Auth | Description |
 |---|---|---|---|
-| `POST` | `/api/ai/design` | Collaborator | Trigger a design generation job |
-| `POST` | `/api/ai/design/token` | Collaborator | Get a scoped Trigger.dev public token for a design run |
-| `POST` | `/api/ai/spec` | Collaborator | Trigger a spec generation job |
-| `POST` | `/api/ai/spec/token` | Collaborator | Get a scoped Trigger.dev public token for a spec run |
+| `POST` | `/api/ai/design` | Member | Trigger a design generation job |
+| `POST` | `/api/ai/design/token` | Run requester with membership | Get a scoped Trigger.dev public token for a design run |
+| `POST` | `/api/ai/spec` | Member | Trigger a spec generation job |
+| `POST` | `/api/ai/spec/token` | Run requester with membership | Get a scoped Trigger.dev public token for a spec run |
 
 ### Liveblocks
 
 | Method | Route | Auth | Description |
 |---|---|---|---|
-| `POST` | `/api/liveblocks-auth` | Collaborator | Issue a Liveblocks session token for the requesting user |
+| `POST` | `/api/liveblocks-auth` | Member | Issue a Liveblocks session token for the requesting user |
 
 ---
 
 ## Architecture Notes
 
-- **Route protection** is handled in `proxy.ts` (Clerk middleware). All routes are private by default. API routes under `/api/projects`, `/api/ai/design`, and `/api/ai/spec` are listed as public so that unauthenticated fetch clients receive a `401 JSON` response instead of a sign-in redirect.
-- **Liveblocks** is the real-time source of truth for canvas state. Vercel Blob is a durable backup loaded on first mount when the room is empty.
-- **Vercel Blob** is configured as a **private** store. All `put()` and `get()` calls use `access: "private"`. Never use `"public"`.
-- **Trigger.dev run tokens** are read-only, scoped to a single `runId`, and expire after 1 hour. The `task_runs` table exists solely to bind a `runId` to a Clerk `ownerId` + `projectId` so the token route can verify ownership.
-- **AI canvas mutations** from background tasks use the Liveblocks REST API (`mutateFlow`) to write into the same `flow` storage key that `useLiveblocksFlow` reads — no special sync layer needed.
-- **LLM structured output**: `generateObject` was rejected by OpenAI for the discriminated-union action schema. Both AI tasks use `generateText` + JSON extraction + `safeParse` with a single retry on validation failure.
-- **Database runtime**: All DB-touching routes use `runtime = "nodejs"` (Node.js `pg` pool). Do not move these to the Edge runtime without switching to the Neon serverless driver first.
-
----
+Read the [product brief](docs/product.md) for user journeys and roles, and the [architecture guide](docs/architecture.md) for runtime boundaries, data ownership and known gaps.
 
 ## Development Workflow
 
-1. **Branch** — Create a `feature/` or `fix/` branch for every change.
-2. **Implement** — Follow patterns in `context/code-standards.md` and `context/architecture-context.md`.
-3. **Build check** — Run `npm run build` and fix all errors before committing.
-4. **Update tracker** — Note the change in `context/progress-tracker.md`.
-5. **Commit** — Use conventional commits (`feat:`, `fix:`, `chore:`, `refactor:`). One feature per commit. Do not auto-commit.
-6. **Merge** — Merge to `main` after review.
-7. **Delete branch** — Delete the feature branch after merge.
+Follow [AGENTS.md](AGENTS.md). Keep product decisions in the brief, system decisions in the architecture guide and executable contracts in code. The former spec-driven workflow in `archive/context/` is historical.
 
-### Key conventions
-
-- Components live in `components/[feature]/ComponentName.tsx` (PascalCase).
-- Server Actions for mutations; API routes for webhooks, file uploads, and third-party integrations.
-- Validate all external input and LLM output with Zod. No `any` types.
-- Prefer React Server Components. Use `'use client'` only when interactivity or browser APIs are required.
-- Do not hand-edit files under `components/ui/` — they are managed by the shadcn CLI.
-- Tailwind CSS v4: all theme config lives in `app/globals.css` under `@theme`. There is no `tailwind.config.ts`.
+Run `npm run lint`, `npx tsc --noEmit` and `npm run build`. Check affected [product scenarios](docs/product.md#product-expectations) in a non-production environment.

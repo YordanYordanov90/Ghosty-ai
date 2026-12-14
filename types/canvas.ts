@@ -15,7 +15,7 @@ export interface CanvasNodeColorPair {
 
 /**
  * Predefined node color pairs (fill + matching label text).
- * Source of truth: `context/ui-context.md` (Canvas → Node Color Palette)
+ * Shared canvas node palette for the editor and templates.
  */
 export const NODE_COLORS = [
   { fill: "#1F1F1F", text: "#EDEDED" }, // neutral (default)
