@@ -6,6 +6,7 @@
 - The product brief defines what to build and why; the architecture defines system boundaries, responsibilities, and technical decisions.
 - Use the repository as the source of project context across sessions. Keep project-specific details in `docs/` and executable contracts in code.
 - Raise missing context, conflicting requirements, or undocumented architectural decisions before proceeding when they affect the task.
+- When documentation and implementation disagree, distinguish intended behavior from current behavior. Surface meaningful conflicts and correct outdated documentation when verified.
 
 ## Four guardrails
 
@@ -27,6 +28,7 @@
 
 - Identify the relevant sources of truth, protected paths, and reference patterns before editing.
 - Make the smallest coherent change that satisfies the requested scope. Avoid speculative features, unnecessary dependencies, and unrelated refactoring.
+- When fixing defects, identify the root cause before implementing a fix. Add a regression test when practical.
 - Explain significant technical decisions and trade-offs. Ask for approval before changing the agreed architecture, expanding scope, or performing destructive actions.
 - Preserve existing behavior and unrelated user changes. Do not commit, push, or merge unless requested.
 - Validate inputs at trust boundaries, handle failures explicitly, and keep sensitive data out of logs.
@@ -36,6 +38,7 @@
 ## Definition of done
 
 - Verify the change against the requirements and acceptance criteria.
+- Scale verification to the scope and risk of the change. Prefer targeted checks during development and broader checks when shared behavior or critical paths are affected.
 - Add or update relevant tests and run applicable project checks, including linting, type checking, tests, and builds.
 - Fix violations introduced by the change without weakening checks. Report failed or skipped checks accurately.
 - Update project documentation when an approved change affects requirements or architecture.

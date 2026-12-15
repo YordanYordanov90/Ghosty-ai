@@ -20,7 +20,15 @@ Ghosty AI helps engineers and their collaborators turn a system idea into an edi
 | Add or remove collaborators | Yes | No |
 | Rename or delete the project | Yes | No |
 
+Project deletion revokes workspace access immediately. Rooms and artifacts are removed as cleanup succeeds. Usage identifiers remain until the UTC quota day and cooldown have expired.
+
 A signed-in user can create a project and becomes its owner. Sharing records an email address. The owner can copy a link for delivery. There is no separate invitation acceptance workflow.
+
+## AI availability
+
+A user can have one queued or running generation across projects. A project can have one generation across all collaborators. Designs and specs have separate daily allowances, reset at midnight UTC, and share a cooldown. The sidebar reports remaining capacity after submission and explains blocked requests. A rejected prompt stays out of shared chat.
+
+A job uses one allowance for its reservation day once a worker starts it. Failed or cancelled jobs that started still count. Retries of that run share the same allowance. An expired or cancelled request that never started releases its allowance.
 
 ## Product expectations
 

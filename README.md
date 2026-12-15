@@ -183,6 +183,8 @@ Edit `.env.local` with your credentials. All variables are required for full fun
 | `TRIGGER_PROJECT_REF` | Trigger.dev project reference | Trigger.dev Cloud → Project settings |
 | `OPENAI_API_KEY` | OpenAI API key | [OpenAI Platform](https://platform.openai.com/api-keys) |
 
+Optional server settings `AI_DAILY_DESIGNS`, `AI_DAILY_SPECS` and `AI_COOLDOWN_SECONDS` default to 20, 10 and 10 respectively. Zero disables the corresponding generation type or removes the cooldown.
+
 See [Background Workers](#background-workers-triggerdev) for separate worker configuration.
 
 ---
@@ -210,6 +212,7 @@ npm run db:studio
 |---|---|
 | `projects` | Project metadata, owner, status, canvas blob URL |
 | `project_collaborators` | Email-based collaborator access per project |
+| `ai_usage` | Daily usage and active reservations shared by web and workers |
 | `task_runs` | Trigger.dev run ownership records (design + spec jobs) |
 | `project_specs` | Generated spec metadata and Vercel Blob path |
 
@@ -246,8 +249,21 @@ npm run trigger:deploy
 |---|---|---|
 | `design-agent` | `trigger/design-agent.ts` | Generates canvas nodes + edges from a user prompt |
 | `generate-spec` | `trigger/generate-spec.ts` | Converts canvas snapshot into a Markdown spec |
+| `dispatch-smoke` | `trigger/dispatch-smoke.ts` | No-op task for live dispatch/idempotency verification |
 
-> Configure `OPENAI_API_KEY` and `LIVEBLOCKS_SECRET_KEY` in Trigger.dev. The spec worker also needs `DATABASE_URL` and `BLOB_READ_WRITE_TOKEN` to persist its output.
+> Configure `OPENAI_API_KEY` and `LIVEBLOCKS_SECRET_KEY` in Trigger.dev. Both workers need the same `DATABASE_URL` as the web service. Spec generation also needs `BLOB_READ_WRITE_TOKEN`.
+
+For rollout, apply all pending migrations through `0008` first. Pause new AI submissions and drain existing jobs, then release the web app and all workers together before resuming submissions. Earlier payloads and canvas saves lack the required operation IDs and revisions. Deploy the project cleanup and scheduled sweep tasks with the workers.
+
+For concurrency tests, set `AI_TEST_DATABASE_URL` to a separate disposable PostgreSQL database with the migrations applied and run `npm test`. Without it the database tests are skipped. Dispatch recovery is covered in `tests/ai-dispatch.integration.test.ts` and `tests/ai-usage.integration.test.ts`. Operation restore and run-tracking policies are covered in `tests/ai-run-tracking.test.ts` and `tests/ai-operation.integration.test.ts`.
+
+To verify live Trigger.dev idempotency after deploying `dispatch-smoke`, set `AI_TEST_TRIGGER_LIVE=1` with real `TRIGGER_SECRET_KEY`, `TRIGGER_PROJECT_REF`, and the same `AI_TEST_DATABASE_URL`, then run `npm test`. The live test is skipped when those variables are absent.
+
+To verify live Blob spec recovery, set `AI_TEST_BLOB_LIVE=1` with a real `BLOB_READ_WRITE_TOKEN` and `AI_TEST_DATABASE_URL`, then run `npm test`.
+
+To audit saved canvases against the proposed graph schema, run `npm run canvas:audit` with read access to the intended database and private Blob store. The audit reports counts and does not modify data.
+
+Optional `AI_INPUT_USD_PER_MILLION` and `AI_OUTPUT_USD_PER_MILLION` configure estimated generation costs in worker logs.
 
 ---
 
@@ -307,4 +323,12 @@ Read the [product brief](docs/product.md) for user journeys and roles, and the [
 
 Follow [AGENTS.md](AGENTS.md). Keep product decisions in the brief, system decisions in the architecture guide and executable contracts in code. The former spec-driven workflow in `archive/context/` is historical.
 
-Run `npm run lint`, `npx tsc --noEmit` and `npm run build`. Check affected [product scenarios](docs/product.md#product-expectations) in a non-production environment.
+### Pull request checks
+
+GitHub Actions workflow [`.github/workflows/quality.yml`](.github/workflows/quality.yml) runs on pull requests and on pushes to `development` and `main`. The `verify` job performs `npm ci`, `npm run db:migrate`, lint, TypeScript, `npm test` (with a service PostgreSQL instance and `AI_TEST_DATABASE_URL`), and `npm run build` using dummy third-party credentials only.
+
+On GitHub, enable branch protection for `main` (and `development` if used) and require the **Quality checks / verify** status check before merge. No production API keys belong in CI.
+
+Before a release, run `./scripts/ci-verify.sh` (or GitHub **Quality checks / verify**) and complete [docs/release-verification.md](docs/release-verification.md).
+
+Run `npm test`, `npm run lint`, `npx tsc --noEmit` and `npm run build`. Check affected [product scenarios](docs/product.md#product-expectations) in a non-production environment.
