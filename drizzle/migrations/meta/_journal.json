@@ -22,6 +22,48 @@
       "when": 1778488738644,
       "tag": "0002_dapper_james_howlett",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1797283476130,
+      "tag": "0003_ai_usage",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1797320936518,
+      "tag": "0004_conscious_captain_marvel",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1797321054048,
+      "tag": "0005_lovely_smasher",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1797321533030,
+      "tag": "0006_tranquil_lady_mastermind",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1797321832658,
+      "tag": "0007_woozy_mattie_franklin",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1797322027803,
+      "tag": "0008_nasty_spitfire",
+      "breakpoints": true
     }
   ]
 }

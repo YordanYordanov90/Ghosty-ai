@@ -1,6 +1,7 @@
 import { relations } from "drizzle-orm"
 import {
   index,
+  integer,
   pgEnum,
   pgTable,
   primaryKey,
@@ -21,6 +22,8 @@ export const projects = pgTable(
     description: text("description"),
     status: projectStatusEnum("status").notNull().default("DRAFT"),
     canvasJsonPath: text("canvas_json_path"),
+    canvasRevision: integer("canvas_revision").notNull().default(0),
+    deletingAt: timestamp("deleting_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true })
       .defaultNow()
       .notNull(),
@@ -138,3 +141,26 @@ export type TaskRun = typeof taskRuns.$inferSelect
 export type NewTaskRun = typeof taskRuns.$inferInsert
 export type ProjectSpec = typeof projectSpecs.$inferSelect
 export type NewProjectSpec = typeof projectSpecs.$inferInsert
+
+// Keep usage independent of project cascades so deleting a project cannot reset a daily budget.
+export const aiUsage = pgTable(
+  "ai_usage",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    userId: text("user_id").notNull(),
+    projectId: uuid("project_id").notNull(),
+    kind: text("kind", { enum: ["design", "spec"] }).notNull(),
+    runId: text("run_id").unique(),
+    requestHash: text("request_hash"),
+    startedAt: timestamp("started_at", { withTimezone: true }),
+    designApplyState: text("design_apply_state", { enum: ["applying", "applied"] }),
+    status: text("status", { enum: ["pending", "running", "completed", "failed", "cancelled"] }).notNull().default("pending"),
+    reservedAt: timestamp("reserved_at", { withTimezone: true }).notNull(),
+    activeUntil: timestamp("active_until", { withTimezone: true }).notNull(),
+  },
+  (table) => [
+    index("ai_usage_user_reserved_idx").on(table.userId, table.reservedAt),
+    index("ai_usage_user_active_idx").on(table.userId, table.activeUntil),
+    index("ai_usage_project_active_idx").on(table.projectId, table.activeUntil),
+  ],
+)
