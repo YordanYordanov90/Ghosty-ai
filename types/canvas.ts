@@ -1,12 +1,8 @@
 import type { Edge, Node } from "@xyflow/react"
 
-export type CanvasNodeShape =
-  | "rectangle"
-  | "diamond"
-  | "circle"
-  | "pill"
-  | "cylinder"
-  | "hexagon"
+export const CANVAS_NODE_SHAPES = ["rectangle", "diamond", "circle", "pill", "cylinder", "hexagon"] as const
+
+export type CanvasNodeShape = (typeof CANVAS_NODE_SHAPES)[number]
 
 export interface CanvasNodeColorPair {
   fill: string
@@ -47,3 +43,8 @@ export interface CanvasEdgeData extends Record<string, unknown> {
 
 export type CanvasEdge = Edge<CanvasEdgeData, typeof CANVAS_EDGE_TYPE>
 
+
+export interface CanvasSnapshot {
+  nodes: CanvasNode[]
+  edges: CanvasEdge[]
+}
