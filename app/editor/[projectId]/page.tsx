@@ -14,7 +14,7 @@ interface PageProps {
   params: Promise<{ projectId: string }>;
 }
 
-const projectIdParamSchema = z.uuid()
+const projectIdParamSchema = z.uuid().toLowerCase()
 
 export default async function EditorWorkspacePage({ params }: PageProps) {
   const { projectId: rawProjectId } = await params

@@ -1,20 +1,18 @@
-import { useEffect } from "react"
-import type { Edge, Node, ReactFlowInstance } from "@xyflow/react"
+import { useEffect } from "react";
+import type { Edge, Node, ReactFlowInstance } from "@xyflow/react";
 
-export interface UseKeyboardShortcutsArgs<TNode extends Node = Node, TEdge extends Edge = Edge> {
-  reactFlow: Pick<ReactFlowInstance<TNode, TEdge>, "zoomIn" | "zoomOut" | "fitView">
-  undo: () => void
-  redo: () => void
-}
+import { resolveCanvasKeyboardAction } from "@/lib/canvas-keyboard-shortcuts";
 
-function isEditableTarget(target: EventTarget | null) {
-  if (!(target instanceof HTMLElement)) return false
-  if (target.isContentEditable) return true
-
-  const tag = target.tagName.toLowerCase()
-  if (tag === "input" || tag === "textarea" || tag === "select") return true
-
-  return Boolean(target.closest('[contenteditable="true"]'))
+export interface UseKeyboardShortcutsArgs<
+  TNode extends Node = Node,
+  TEdge extends Edge = Edge,
+> {
+  reactFlow: Pick<
+    ReactFlowInstance<TNode, TEdge>,
+    "zoomIn" | "zoomOut" | "fitView"
+  >;
+  undo: () => void;
+  redo: () => void;
 }
 
 export function useKeyboardShortcuts<TNode extends Node, TEdge extends Edge>({
@@ -24,48 +22,28 @@ export function useKeyboardShortcuts<TNode extends Node, TEdge extends Edge>({
 }: UseKeyboardShortcutsArgs<TNode, TEdge>) {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.defaultPrevented) return
-      if (isEditableTarget(e.target)) return
+      const action = resolveCanvasKeyboardAction(e);
+      if (!action) return;
 
-      const isMeta = e.metaKey || e.ctrlKey
-
-      if (e.key === "+" || e.key === "=") {
-        e.preventDefault()
-        reactFlow.zoomIn({ duration: 160 })
-        return
+      e.preventDefault();
+      switch (action) {
+        case "zoom-in":
+          reactFlow.zoomIn({ duration: 160 });
+          break;
+        case "zoom-out":
+          reactFlow.zoomOut({ duration: 160 });
+          break;
+        case "undo":
+          undo();
+          break;
+        case "redo":
+          redo();
+          break;
       }
+    };
 
-      if (e.key === "-") {
-        e.preventDefault()
-        reactFlow.zoomOut({ duration: 160 })
-        return
-      }
-
-      if (!isMeta) return
-
-      // Undo: Cmd/Ctrl + Z
-      if (e.key.toLowerCase() === "z" && !e.shiftKey) {
-        e.preventDefault()
-        undo()
-        return
-      }
-
-      // Redo: Cmd/Ctrl + Shift + Z
-      if (e.key.toLowerCase() === "z" && e.shiftKey) {
-        e.preventDefault()
-        redo()
-        return
-      }
-
-      // Redo: Cmd/Ctrl + Y
-      if (e.key.toLowerCase() === "y") {
-        e.preventDefault()
-        redo()
-      }
-    }
-
-    window.addEventListener("keydown", onKeyDown)
-    return () => window.removeEventListener("keydown", onKeyDown)
-  }, [reactFlow, redo, undo])
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [reactFlow, redo, undo]);
 }
 
