@@ -1,6 +1,7 @@
-import { and, desc, eq, ne, sql } from "drizzle-orm"
+import { and, desc, eq, isNull, ne, sql } from "drizzle-orm"
 
 import { projectCollaborators, projects } from "@/drizzle/schema"
+import { normalizeProjectEmail } from "@/lib/project-permissions"
 import { db } from "@/lib/db"
 import type { EditorProject } from "@/types/editor-project"
 
@@ -23,7 +24,7 @@ export async function fetchEditorProjectsData({
   const ownedRows = await db
     .select()
     .from(projects)
-    .where(eq(projects.ownerId, userId))
+    .where(and(eq(projects.ownerId, userId), isNull(projects.deletingAt)))
     .orderBy(desc(projects.createdAt))
 
   const myProjects: EditorProject[] = ownedRows.map((p) => ({
@@ -33,8 +34,8 @@ export async function fetchEditorProjectsData({
   }))
 
   let sharedProjects: EditorProject[] = []
-  if (primaryEmail) {
-    const emailNorm = primaryEmail.trim().toLowerCase()
+  const emailNorm = normalizeProjectEmail(primaryEmail)
+  if (emailNorm) {
     const sharedRows = await db
       .select({ project: projects })
       .from(projectCollaborators)
@@ -46,6 +47,7 @@ export async function fetchEditorProjectsData({
         and(
           sql`lower(${projectCollaborators.collaboratorEmail}) = ${emailNorm}`,
           ne(projects.ownerId, userId),
+          isNull(projects.deletingAt),
         ),
       )
       .orderBy(desc(projects.createdAt))

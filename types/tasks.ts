@@ -1,3 +1,4 @@
+import { AI_PROMPT_LENGTH } from "@/lib/ai-chat-feed-constants";
 import { z } from "zod";
 
 /** Phases for shared AI activity on Liveblocks feed `ai-status-feed`. */
@@ -40,7 +41,7 @@ export const aiChatMessagePayloadSchema = z
   .object({
     sender: z.string().min(1).max(120),
     role: z.enum(["user", "assistant"]),
-    content: z.string().min(1).max(4000),
+    content: z.string().min(1).max(AI_PROMPT_LENGTH),
     timestamp: z.number(),
   })
   .strict();

@@ -1,14 +1,12 @@
+import { z } from "zod";
 import { auth } from "@clerk/nextjs/server";
 import { tasks } from "@trigger.dev/sdk";
 
-import { taskRuns } from "@/drizzle/schema";
-import { db } from "@/lib/db";
+import { dispatchAiJob } from "@/lib/ai-dispatch";
+import { aiLimits } from "@/lib/ai-limits";
+import { specAgentWirePayloadSchema } from "@/lib/spec-agent-payload";
 import { hasProjectAccess } from "@/lib/project-access";
-import {
-  resolveSpecAgentProjectId,
-  specAgentWirePayloadSchema,
-} from "@/lib/spec-agent-payload";
-import { devDetail, jsonError, jsonOk } from "@/lib/api-response";
+import { jsonError } from "@/lib/api-response";
 import type { generateSpecTask } from "@/trigger/generate-spec";
 
 export const runtime = "nodejs";
@@ -46,47 +44,18 @@ export async function POST(request: Request) {
     });
   }
 
-  const projectId = resolveSpecAgentProjectId({ roomId: parsed.data.roomId });
-  if (!projectId) {
-    return jsonError({
-      status: 400,
-      error: "Invalid roomId — must be the project UUID for the workspace you're in.",
-      code: "invalid_room_id",
-    });
-  }
-
+  const operation = z.uuid().safeParse(request.headers.get("x-ai-operation-id"));
+  if (!operation.success) return jsonError({ status: 400, code: "invalid_operation", error: "Invalid operation ID" });
+  const projectId = parsed.data.roomId;
   const accessible = await hasProjectAccess(projectId);
   if (!accessible) return forbidden();
 
-  let handle: Awaited<ReturnType<typeof tasks.trigger>>;
-  try {
-    handle = await tasks.trigger<typeof generateSpecTask>("generate-spec", {
-      roomId: parsed.data.roomId,
-      projectId,
-      chatHistory: parsed.data.chatHistory,
-      nodes: parsed.data.nodes,
-      edges: parsed.data.edges,
-    });
-  } catch (error) {
-    return jsonError({
-      status: 500,
-      error: "Failed to trigger spec task",
-      code: "trigger_failed",
-      detail: devDetail(error) ?? "Unable to trigger spec task",
-    });
-  }
-
-  try {
-    await db.insert(taskRuns).values({
-      runId: handle.id,
-      projectId,
-      ownerId: userId,
-    });
-  } catch (dbError) {
-    if (process.env.NODE_ENV === "development") {
-      console.error("[/api/ai/spec] task_runs insert failed:", dbError);
-    }
-  }
-
-  return jsonOk({ runId: handle.id }, { status: 202 });
+  return dispatchAiJob(userId, projectId, "spec", (reservationId) =>
+    tasks.trigger<typeof generateSpecTask>(
+      "generate-spec",
+      { ...parsed.data, projectId, reservationId },
+      { idempotencyKey: reservationId, ttl: aiLimits.queueSeconds },
+    ),
+    { id: operation.data, payload: parsed.data },
+  );
 }
