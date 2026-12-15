@@ -34,6 +34,7 @@ import {
   CanvasNodeRenderer,
   PresenceAvatarGroup,
   PresenceCursors,
+  parseShapeDrop,
   SHAPE_DND_MIME,
   ShapeToolbar,
   type ShapePayload,
@@ -66,6 +67,7 @@ function CanvasFlow({
 }) {
   const rf = useReactFlow<CanvasNode, CanvasEdge>();
   const idCounterRef = useRef(0);
+  const canvasRef = useRef<HTMLDivElement>(null);
   const dragImageRef = useRef<HTMLImageElement | null>(null);
   const [editingNodeId, setEditingNodeId] = useState<string | null>(null);
   const [resizingNodeId, setResizingNodeId] = useState<string | null>(null);
@@ -176,42 +178,28 @@ function CanvasFlow({
     e.dataTransfer.dropEffect = "copy";
   }, []);
 
-  const onDrop = useCallback(
-    (e: React.DragEvent<HTMLDivElement>) => {
-      e.preventDefault();
-
-      const raw =
-        e.dataTransfer.getData(SHAPE_DND_MIME) ??
-        e.dataTransfer.getData("text/plain");
-      if (!raw) return;
-
-      let payload: ShapePayload | null = null;
-      try {
-        payload = JSON.parse(raw) as ShapePayload;
-      } catch {
-        return;
-      }
-
-      if (
-        !payload ||
-        typeof payload.shape !== "string" ||
-        typeof payload.width !== "number" ||
-        typeof payload.height !== "number"
-      ) {
-        return;
-      }
-
-      // Convert cursor to flow coordinates, then offset by half the node
-      // dimensions so the dropped node is centred on the cursor — matching
-      // the drag preview which uses translate(-50%, -50%).
-      const cursorFlowPos = rf.screenToFlowPosition({
-        x: e.clientX,
-        y: e.clientY,
+  const addShape = useCallback(
+    (payload: ShapePayload, dropPoint?: { x: number; y: number }) => {
+      const bounds = canvasRef.current?.getBoundingClientRect();
+      if (!bounds) return;
+      const center = rf.screenToFlowPosition(dropPoint ?? {
+        x: bounds.left + bounds.width / 2,
+        y: bounds.top + bounds.height / 2,
       });
       const position = {
-        x: cursorFlowPos.x - payload.width / 2,
-        y: cursorFlowPos.y - payload.height / 2,
+        x: center.x - payload.width / 2,
+        y: center.y - payload.height / 2,
       };
+
+      // Stagger repeated clicks so each new shape has a visible edge.
+      if (!dropPoint) {
+        while (nodes.some(({ position: p }) =>
+          Math.abs(p.x - position.x) < 24 && Math.abs(p.y - position.y) < 24
+        )) {
+          position.x += 24;
+          position.y += 24;
+        }
+      }
 
       const nextCounter = (idCounterRef.current += 1);
       const id = `${payload.shape}-${Date.now()}-${nextCounter}`;
@@ -234,7 +222,18 @@ function CanvasFlow({
       ];
       onNodesChange(changes);
     },
-    [onNodesChange, rf],
+    [nodes, onNodesChange, rf],
+  );
+
+  const onDrop = useCallback(
+    (e: React.DragEvent<HTMLDivElement>) => {
+      e.preventDefault();
+      const raw = e.dataTransfer.getData(SHAPE_DND_MIME) ||
+        e.dataTransfer.getData("text/plain");
+      const payload = parseShapeDrop(raw);
+      if (payload) addShape(payload, { x: e.clientX, y: e.clientY });
+    },
+    [addShape],
   );
 
   const onConnect: OnConnect = useCallback(
@@ -301,6 +300,7 @@ function CanvasFlow({
   return (
     <div
       className="relative h-full w-full"
+      ref={canvasRef}
       onDragOver={onDragOver}
       onDrop={onDrop}
     >
@@ -399,6 +399,7 @@ function CanvasFlow({
       />
 
       <ShapeToolbar
+        onAddShape={addShape}
         getDragImageEl={() => dragImageRef.current}
         onDragPreviewChange={setDragPreview}
       />

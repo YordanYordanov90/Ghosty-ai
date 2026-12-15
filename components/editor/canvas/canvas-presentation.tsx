@@ -371,7 +371,19 @@ const SHAPES: Array<{
   },
 ];
 
+export function parseShapeDrop(raw: string): ShapePayload | null {
+  try {
+    const payload: unknown = JSON.parse(raw);
+    if (!payload || typeof payload !== "object" || !("shape" in payload)) return null;
+    const match = SHAPES.find(({ shape }) => shape === payload.shape);
+    return match ? { shape: match.shape, ...match.size } : null;
+  } catch {
+    return null;
+  }
+}
+
 interface ShapeToolbarProps {
+  onAddShape: (payload: ShapePayload) => void;
   getDragImageEl: () => HTMLImageElement | null;
   onDragPreviewChange: Dispatch<
     SetStateAction<null | { payload: ShapePayload; x: number; y: number }>
@@ -379,6 +391,7 @@ interface ShapeToolbarProps {
 }
 
 export function ShapeToolbar({
+  onAddShape,
   getDragImageEl,
   onDragPreviewChange,
 }: ShapeToolbarProps) {
@@ -421,14 +434,13 @@ export function ShapeToolbar({
             key={shape}
             type="button"
             draggable
-            onDragStart={(e) =>
-              onDragStart(e, { shape, width: size.width, height: size.height })
-            }
+            onClick={() => onAddShape({ shape, ...size })}
+            onDragStart={(e) => onDragStart(e, { shape, ...size })}
             onDrag={onDrag}
             onDragEnd={onDragEnd}
             className="inline-flex size-10 items-center justify-center rounded-full border border-border/60 bg-elevated/40 text-foreground/90 transition hover:bg-elevated/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/50"
-            aria-label={`Drag ${label}`}
-            title={label}
+            aria-label={`Add ${label}`}
+            title={`Add ${label} · Click or drag onto the canvas`}
           >
             <Icon className="size-4.5" aria-hidden />
           </button>
