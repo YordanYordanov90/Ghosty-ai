@@ -1,0 +1,53 @@
+name: Quality checks
+
+on:
+  pull_request:
+  push:
+    branches: [development, main]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: ghosty
+          POSTGRES_PASSWORD: ghosty
+          POSTGRES_DB: ghosty_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ghosty -d ghosty_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql://ghosty:ghosty@localhost:5432/ghosty_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run db:migrate
+      - run: npm run lint
+      - run: npx tsc --noEmit
+      - run: npm test
+        env:
+          AI_TEST_DATABASE_URL: postgresql://ghosty:ghosty@localhost:5432/ghosty_test
+      - run: npm run build
+        env:
+          DATABASE_URL: postgresql://ghosty:ghosty@localhost:5432/ghosty_test
+          NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: pk_test_ZHVtbXkuY2xlcmsuYWNjb3VudHMuZGV2JA
+          CLERK_SECRET_KEY: sk_test_dummy
+          NEXT_PUBLIC_LIVEBLOCKS_PUBLIC_KEY: pk_test_dummy
+          LIVEBLOCKS_SECRET_KEY: sk_test_dummy
+          BLOB_READ_WRITE_TOKEN: dummy
+          TRIGGER_SECRET_KEY: tr_dev_dummy
+          TRIGGER_PROJECT_REF: proj_dummy
+          OPENAI_API_KEY: dummy

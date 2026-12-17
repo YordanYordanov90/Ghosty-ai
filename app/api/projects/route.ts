@@ -1,5 +1,5 @@
 import { auth } from "@clerk/nextjs/server"
-import { desc, eq } from "drizzle-orm"
+import { and, desc, eq, isNull } from "drizzle-orm"
 import { z } from "zod"
 
 import { projects } from "@/drizzle/schema"
@@ -23,7 +23,7 @@ export async function GET() {
   const rows = await db
     .select()
     .from(projects)
-    .where(eq(projects.ownerId, userId))
+    .where(and(eq(projects.ownerId, userId), isNull(projects.deletingAt)))
     .orderBy(desc(projects.createdAt))
 
   return jsonOk({ projects: rows }, { headers: NO_STORE_HEADERS })

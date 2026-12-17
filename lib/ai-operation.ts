@@ -1,0 +1,28 @@
+import { and, eq } from "drizzle-orm";
+import { aiUsage } from "@/drizzle/schema";
+import { db } from "@/lib/db";
+import { hasProjectAccess } from "@/lib/project-access";
+import { isOperationExpired, type OperationSnapshot } from "@/lib/ai-run-tracking";
+
+export async function loadAiOperationRow(operationId: string, userId: string): Promise<OperationSnapshot & {
+  status: (typeof aiUsage.$inferSelect)["status"];
+  designApplyState: (typeof aiUsage.$inferSelect)["designApplyState"];
+} | null> {
+  const [operation] = await db.select().from(aiUsage)
+    .where(and(eq(aiUsage.id, operationId), eq(aiUsage.userId, userId))).limit(1);
+  if (!operation) return null;
+  return {
+    runId: operation.runId,
+    status: operation.status,
+    kind: operation.kind,
+    projectId: operation.projectId,
+    designApplyState: operation.designApplyState,
+    expired: isOperationExpired(operation.activeUntil, operation.runId),
+  };
+}
+
+export async function getAiOperationForUser(operationId: string, userId: string) {
+  const operation = await loadAiOperationRow(operationId, userId);
+  if (!operation || !await hasProjectAccess(operation.projectId)) return null;
+  return operation;
+}

@@ -1,14 +1,12 @@
+import { z } from "zod";
 import { auth } from "@clerk/nextjs/server";
 import { tasks } from "@trigger.dev/sdk";
 
-import { taskRuns } from "@/drizzle/schema";
-import { db } from "@/lib/db";
-import {
-  designAgentPayloadSchema,
-  normalizeDesignAgentPayload,
-} from "@/lib/design-agent-payload";
+import { dispatchAiJob } from "@/lib/ai-dispatch";
+import { aiLimits } from "@/lib/ai-limits";
+import { designAgentPayloadSchema } from "@/lib/design-agent-payload";
 import { hasProjectAccess } from "@/lib/project-access";
-import { devDetail, jsonError, jsonOk } from "@/lib/api-response";
+import { jsonError } from "@/lib/api-response";
 import type { designAgentTask } from "@/trigger/design-agent";
 
 export const runtime = "nodejs";
@@ -49,52 +47,18 @@ export async function POST(request: Request) {
     });
   }
 
-  let job;
-  try {
-    job = normalizeDesignAgentPayload(parsed.data);
-  } catch (err) {
-    const message =
-      err instanceof Error ? err.message : "Invalid project reference";
-    return jsonError({
-      status: 400,
-      error: message,
-      code: "invalid_project_reference",
-    });
-  }
-
-  const accessible = await hasProjectAccess(job.projectId);
+  const operation = z.uuid().safeParse(request.headers.get("x-ai-operation-id"));
+  if (!operation.success) return jsonError({ status: 400, code: "invalid_operation", error: "Invalid operation ID" });
+  const projectId = parsed.data.roomId;
+  const accessible = await hasProjectAccess(projectId);
   if (!accessible) return forbidden();
 
-  let handle: Awaited<ReturnType<typeof tasks.trigger>>;
-  try {
-    handle = await tasks.trigger<typeof designAgentTask>(
+  return dispatchAiJob(userId, projectId, "design", (reservationId) =>
+    tasks.trigger<typeof designAgentTask>(
       "design-agent",
-      {
-        prompt: job.prompt,
-        roomId: job.roomId,
-        projectId: job.projectId,
-      },
-    );
-  } catch (error) {
-    return jsonError({
-      status: 500,
-      error: "Failed to trigger design task",
-      code: "trigger_failed",
-      detail: devDetail(error) ?? "Unable to trigger design task",
-    });
-  }
-
-  try {
-    await db.insert(taskRuns).values({
-      runId: handle.id,
-      projectId: job.projectId,
-      ownerId: userId,
-    });
-  } catch (dbError) {
-    if (process.env.NODE_ENV === "development") {
-      console.error("[/api/ai/design] task_runs insert failed:", dbError);
-    }
-  }
-
-  return jsonOk({ runId: handle.id }, { status: 202 });
+      { ...parsed.data, projectId, reservationId },
+      { idempotencyKey: reservationId, ttl: aiLimits.queueSeconds },
+    ),
+    { id: operation.data, payload: parsed.data },
+  );
 }

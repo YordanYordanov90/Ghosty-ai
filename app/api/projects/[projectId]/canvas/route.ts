@@ -1,12 +1,15 @@
 import { auth } from "@clerk/nextjs/server";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
-import { get, put } from "@vercel/blob";
+import { get } from "@vercel/blob";
 
 import { projects } from "@/drizzle/schema";
 import { db } from "@/lib/db";
+import { saveCanvasSnapshot } from "@/lib/canvas-save";
+import { MAX_CANVAS_BYTES, parseCanvasSnapshot } from "@/lib/canvas-snapshot-schema";
 import { hasProjectAccess } from "@/lib/project-access";
 import { jsonError, jsonOk, NO_STORE_HEADERS, devDetail } from "@/lib/api-response";
+import { logOperationalError, logOperationalEvent } from "@/lib/operational-events";
 
 export const runtime = "nodejs";
 
@@ -19,6 +22,7 @@ const canvasBodySchema = z
     edges: z.array(z.unknown()),
   })
   .strict();
+const saveBodySchema = canvasBodySchema.extend({ expectedRevision: z.number().int().nonnegative() });
 
 function unauthorized() {
   return jsonError({ status: 401, error: "Unauthorized", code: "unauthorized" });
@@ -61,7 +65,11 @@ export async function PUT(
 
   let body: unknown;
   try {
-    body = await request.json();
+    const text = await request.text();
+    if (new TextEncoder().encode(text).length > MAX_CANVAS_BYTES) {
+      return jsonError({ status: 413, code: "canvas_too_large", error: "Canvas exceeds the size limit." });
+    }
+    body = JSON.parse(text);
   } catch {
     return jsonError({
       status: 400,
@@ -70,7 +78,7 @@ export async function PUT(
     });
   }
 
-  const parsed = canvasBodySchema.safeParse(body);
+  const parsed = saveBodySchema.safeParse(body);
   if (!parsed.success) {
     return jsonError({
       status: 400,
@@ -82,27 +90,21 @@ export async function PUT(
   try {
     if (!process.env.BLOB_READ_WRITE_TOKEN) return blobUnavailable();
 
-    // Deterministic pathname — one snapshot per project.
-    // allowOverwrite: true is required so subsequent autosaves don't fail.
-    // access: "private" matches the store configuration.
-    const blob = await put(
-      `canvas/${projectId}.json`,
-      JSON.stringify(parsed.data),
-      {
-        access: "private",
-        addRandomSuffix: false,
-        allowOverwrite: true,
-        contentType: "application/json",
-      },
-    );
+    const blob = await saveCanvasSnapshot(projectId, parsed.data.expectedRevision, {
+      nodes: parsed.data.nodes, edges: parsed.data.edges,
+    });
+    if ("error" in blob) {
+      if (blob.error === "missing") return forbidden();
+      if (blob.error === "invalid") {
+        logOperationalEvent("canvas_snapshot_invalid", { projectId, phase: "save" });
+        return jsonError({ status: 400, code: "canvas_invalid", error: "Canvas snapshot is invalid." });
+      }
+      return jsonError({ status: 409, code: "canvas_conflict", error: "Canvas changed. Retry with the latest shared state." });
+    }
 
-    await db
-      .update(projects)
-      .set({ canvasJsonPath: blob.url })
-      .where(eq(projects.id, projectId));
-
-    return jsonOk({ url: blob.url }, { headers: NO_STORE_HEADERS });
+    return jsonOk(blob, { headers: NO_STORE_HEADERS });
   } catch (error) {
+    logOperationalError("canvas_snapshot_save_failed", { projectId });
     return jsonError({
       status: 500,
       error: "Canvas save failed",
@@ -115,7 +117,7 @@ export async function PUT(
 // GET /api/projects/[projectId]/canvas
 // Reads canvas_json_path from Drizzle, fetches the private blob, and returns JSON.
 export async function GET(
-  _request: Request,
+  request: Request,
   context: { params: Promise<{ projectId: string }> },
 ) {
   const { userId } = await auth();
@@ -136,7 +138,7 @@ export async function GET(
   if (!accessible) return forbidden();
 
   const [project] = await db
-    .select({ canvasJsonPath: projects.canvasJsonPath })
+    .select({ canvasJsonPath: projects.canvasJsonPath, revision: projects.canvasRevision })
     .from(projects)
     .where(eq(projects.id, projectId))
     .limit(1);
@@ -145,29 +147,40 @@ export async function GET(
     return jsonError({ status: 404, error: "Not found", code: "not_found" });
   }
 
+  if (new URL(request.url).searchParams.get("metadata") === "1") {
+    return jsonOk({ revision: project.revision }, { headers: NO_STORE_HEADERS });
+  }
+
   // No canvas saved yet — return an empty canvas
   if (!project.canvasJsonPath) {
-    return jsonOk({ nodes: [], edges: [] }, { headers: NO_STORE_HEADERS });
+    return jsonOk({ nodes: [], edges: [], revision: project.revision }, { headers: NO_STORE_HEADERS });
   }
 
   try {
     if (!process.env.BLOB_READ_WRITE_TOKEN) {
-      return jsonOk({ nodes: [], edges: [] }, { headers: NO_STORE_HEADERS });
+      return blobUnavailable();
     }
 
     // Use the SDK's get() so auth headers are sent automatically for private blobs.
     const result = await get(project.canvasJsonPath, { access: "private" });
 
     if (!result || result.statusCode !== 200 || !result.stream) {
-      return jsonOk({ nodes: [], edges: [] }, { headers: NO_STORE_HEADERS });
+      return blobUnavailable();
     }
 
     // ReadableStream → text → JSON (works in Node.js 18+ and Next.js edge/nodejs)
     const text = await new Response(result.stream).text();
-    const data: unknown = JSON.parse(text);
-    return jsonOk(data, { headers: NO_STORE_HEADERS });
+    const parsed = parseCanvasSnapshot(JSON.parse(text));
+    if (!parsed.success) {
+      logOperationalEvent("canvas_snapshot_invalid", { projectId, phase: "load" });
+      return jsonError({
+        status: 503,
+        code: "canvas_invalid",
+        error: "Saved canvas is unavailable.",
+      });
+    }
+    return jsonOk({ ...parsed.data, revision: project.revision }, { headers: NO_STORE_HEADERS });
   } catch {
-    // Blob unavailable — return empty canvas rather than an error
-    return jsonOk({ nodes: [], edges: [] }, { headers: NO_STORE_HEADERS });
+    return blobUnavailable();
   }
 }

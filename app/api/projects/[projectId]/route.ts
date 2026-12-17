@@ -1,11 +1,15 @@
 import { auth } from "@clerk/nextjs/server"
 import { eq } from "drizzle-orm"
 import { z } from "zod"
-import { del } from "@vercel/blob"
+import { tasks } from "@trigger.dev/sdk"
 
-import { projectSpecs, projects } from "@/drizzle/schema"
+import { projects } from "@/drizzle/schema"
+import { beginProjectDeletion, revokeProjectRoom } from "@/lib/project-deletion"
+import type { cleanupProjectTask } from "@/trigger/project-cleanup"
+import { getOwnerAccess } from "@/lib/project-access"
 import { db } from "@/lib/db"
 import { jsonError, jsonOk, NO_STORE_HEADERS } from "@/lib/api-response"
+import { logOperationalError } from "@/lib/operational-events"
 
 export const runtime = "nodejs"
 
@@ -58,16 +62,11 @@ export async function PATCH(
     })
   }
 
-  const [existing] = await db
-    .select()
-    .from(projects)
-    .where(eq(projects.id, projectId))
-    .limit(1)
-
-  if (!existing) {
+  const access = await getOwnerAccess(projectId, userId)
+  if (!access) {
     return jsonError({ status: 404, error: "Not found", code: "not_found" })
   }
-  if (existing.ownerId !== userId) {
+  if (!access.canManage) {
     return jsonError({ status: 403, error: "Forbidden", code: "forbidden" })
   }
 
@@ -98,44 +97,20 @@ export async function DELETE(
   }
   const projectId = idResult.data
 
-  const [existing] = await db
-    .select()
-    .from(projects)
-    .where(eq(projects.id, projectId))
-    .limit(1)
+  const result = await beginProjectDeletion(projectId, userId)
+  if (result === "missing") return jsonError({ status: 404, error: "Not found", code: "not_found" })
+  if (result === "forbidden") return jsonError({ status: 403, error: "Forbidden", code: "forbidden" })
 
-  if (!existing) {
-    return jsonError({ status: 404, error: "Not found", code: "not_found" })
-  }
-  if (existing.ownerId !== userId) {
-    return jsonError({ status: 403, error: "Forbidden", code: "forbidden" })
-  }
-
-  // Best-effort Blob cleanup (DB cascade does not delete Vercel Blob objects).
-  // Must happen before DB delete so we can still read blob URLs.
+  // Disconnect existing room members promptly. The sweep retries service failures.
   try {
-    if (!process.env.BLOB_READ_WRITE_TOKEN) {
-      // Skip Blob cleanup if Blob not configured; continue with DB deletion.
-      throw new Error("blob_unavailable")
-    }
-
-    const specRows = await db
-      .select({ filePath: projectSpecs.filePath })
-      .from(projectSpecs)
-      .where(eq(projectSpecs.projectId, projectId))
-
-    const urls: string[] = []
-    if (existing.canvasJsonPath) urls.push(existing.canvasJsonPath)
-    for (const row of specRows) urls.push(row.filePath)
-
-    if (urls.length > 0) {
-      await del(urls)
-    }
+    await revokeProjectRoom(projectId)
   } catch {
-    // Swallow errors so project deletion isn't blocked by blob cleanup.
+    logOperationalError("project_cleanup_dispatch_failed", { projectId, phase: "revoke_room" })
   }
-
-  await db.delete(projects).where(eq(projects.id, projectId))
-
-  return new Response(null, { status: 204 })
+  try {
+    await tasks.trigger<typeof cleanupProjectTask>("cleanup-project", { projectId })
+  } catch {
+    logOperationalError("project_cleanup_dispatch_failed", { projectId, phase: "trigger" })
+  }
+  return new Response(null, { status: 202 })
 }

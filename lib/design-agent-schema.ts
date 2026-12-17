@@ -6,20 +6,14 @@ import type { MutableFlow } from "@liveblocks/react-flow/node";
 import type { CanvasEdge, CanvasNode } from "@/types/canvas";
 import {
   CANVAS_EDGE_TYPE,
+  CANVAS_NODE_SHAPES,
   CANVAS_NODE_TYPE,
   DEFAULT_NODE_COLOR_PAIR,
   NODE_COLORS,
   type CanvasNodeShape,
 } from "@/types/canvas";
 
-const canvasShapeSchema = z.enum([
-  "rectangle",
-  "diamond",
-  "circle",
-  "pill",
-  "cylinder",
-  "hexagon",
-]);
+const canvasShapeSchema = z.enum(CANVAS_NODE_SHAPES);
 
 export const designAgentActionSchema = z.discriminatedUnion("type", [
   z.object({
