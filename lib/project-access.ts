@@ -3,8 +3,8 @@ import { and, eq, isNull, sql } from "drizzle-orm"
 import { cache } from "react"
 
 import { projects, projectCollaborators } from "@/drizzle/schema"
-import { db } from "@/lib/db"
-import { normalizeProjectEmail, projectPermissions, type UserIdentity } from "@/lib/project-permissions"
+import { withUserDb, type Transaction } from "@/lib/db-access"
+import { normalizeProjectEmail, projectPermissions, verifiedPrimaryEmail, type UserIdentity } from "@/lib/project-permissions"
 
 export const getCurrentUserIdentity = cache(
   async (): Promise<UserIdentity | null> => {
@@ -12,18 +12,19 @@ export const getCurrentUserIdentity = cache(
     if (!userId) return null
 
     const user = await currentUser()
-    const primaryEmail =
-      user?.primaryEmailAddress?.emailAddress ??
-      user?.emailAddresses?.[0]?.emailAddress ??
-      null
-
-    return { userId, primaryEmail }
+    return { userId, primaryEmail: verifiedPrimaryEmail(user) }
   },
 )
 
+export async function withCurrentUserDb<T>(action: (tx: Transaction) => Promise<T>) {
+  const identity = await getCurrentUserIdentity()
+  if (!identity) throw new Error("Authentication required")
+  return withUserDb(identity, action)
+}
+
 export async function getProjectAccess(projectId: string, user: UserIdentity) {
   const email = normalizeProjectEmail(user.primaryEmail)
-  const [project] = await db
+  const [project] = await withUserDb(user, tx => tx
     .select({
       ownerId: projects.ownerId,
       canvasJsonPath: projects.canvasJsonPath,
@@ -38,7 +39,7 @@ export async function getProjectAccess(projectId: string, user: UserIdentity) {
       ),
     )
     .where(and(eq(projects.id, projectId), isNull(projects.deletingAt)))
-    .limit(1)
+    .limit(1))
 
   if (!project) return null
   return { project, ...projectPermissions(user, project) }

@@ -1,7 +1,8 @@
 import { and, eq, isNull, sql } from "drizzle-orm";
 import { put } from "@vercel/blob";
 import { projects } from "@/drizzle/schema";
-import { db } from "./db";
+import { withUserDb } from "./db-access";
+import type { UserIdentity } from "./project-permissions";
 import { canvasFromStorage, sameCanvasContent } from "./canvas-compare";
 import { parseCanvasSnapshot } from "./canvas-snapshot-schema";
 import { getLiveblocks } from "./liveblocks";
@@ -20,9 +21,9 @@ const services: CanvasServices = {
 };
 
 export async function saveCanvasSnapshot(
-  projectId: string, expectedRevision: number, graph: Graph, dependencies = services,
+  identity: UserIdentity, projectId: string, expectedRevision: number, graph: Graph, dependencies = services,
 ) {
-  return db.transaction(async tx => {
+  return withUserDb(identity, async tx => {
     await tx.execute(sql`select pg_advisory_xact_lock(2, hashtext(${projectId}))`);
     const [project] = await tx.select({ revision: projects.canvasRevision }).from(projects)
       .where(and(eq(projects.id, projectId), isNull(projects.deletingAt))).limit(1);

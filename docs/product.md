@@ -6,7 +6,7 @@ Ghosty AI helps engineers and their collaborators turn a system idea into an edi
 
 1. Sign in, then create a project or open one from **My Projects** or **Shared**.
 2. Start with a blank canvas, import a template, or ask **AI Architect** for a first draft. Import replaces the shared diagram, including other collaborators’ work.
-3. Invite teammates by email and share the project link. Each teammate signs in with the address granted access. Copying a link alone grants no access.
+3. Invite teammates by email and share the project link. The invited address must be the teammate’s verified primary email. Copying a link alone grants no access.
 4. Refine the design together. Move and resize shapes, label components and connections, choose colors, and use zoom, fit, undo and redo. Participants can see each other’s cursors.
 5. Ask AI Architect to revise the diagram if needed. Changes apply directly to the shared canvas and can include removals. Review the result with the team.
 6. Generate a spec from the current diagram and chat context. Review the Markdown in **Specs** or download it. Generate another spec after material design changes.

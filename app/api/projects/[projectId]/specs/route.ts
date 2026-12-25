@@ -3,8 +3,7 @@ import { desc, eq } from "drizzle-orm";
 import { z } from "zod";
 
 import { projectSpecs } from "@/drizzle/schema";
-import { db } from "@/lib/db";
-import { hasProjectAccess } from "@/lib/project-access";
+import { hasProjectAccess, withCurrentUserDb } from "@/lib/project-access";
 import { jsonError, jsonOk, NO_STORE_HEADERS } from "@/lib/api-response";
 
 export const runtime = "nodejs";
@@ -51,7 +50,7 @@ export async function GET(
   const accessible = await hasProjectAccess(projectId);
   if (!accessible) return forbidden();
 
-  const rows = await db
+  const rows = await withCurrentUserDb(tx => tx
     .select({
       id: projectSpecs.id,
       createdAt: projectSpecs.createdAt,
@@ -60,7 +59,7 @@ export async function GET(
     .from(projectSpecs)
     .where(eq(projectSpecs.projectId, projectId))
     .orderBy(desc(projectSpecs.createdAt))
-    .limit(100);
+    .limit(100));
 
   return jsonOk(
     {

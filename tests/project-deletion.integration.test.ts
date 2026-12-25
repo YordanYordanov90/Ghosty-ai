@@ -6,6 +6,12 @@ import { aiUsage, projects, projectSpecs } from "../drizzle/schema";
 
 const url = process.env.AI_TEST_DATABASE_URL;
 
+test.after(async () => {
+  if (!url) return;
+  const { db } = await import("../lib/db");
+  await db.$client.end();
+});
+
 const noopCleanup = {
   revokeRoom: async () => {},
   deleteBlob: async () => {},
@@ -22,7 +28,6 @@ test("deletion revokes access and retains references until cleanup succeeds", { 
   t.after(async () => {
     await db.delete(aiUsage).where(eq(aiUsage.projectId, projectId));
     await db.delete(projects).where(eq(projects.id, projectId));
-    await db.$client.end();
   });
   await db.insert(projects).values({ id: projectId, ownerId, name: "Deletion test", canvasJsonPath: "canvas-test" });
   await db.insert(projectSpecs).values({ id: specId, projectId, filePath: "spec-test" });
@@ -59,7 +64,6 @@ test("cleanup waits for active workers before removing artifact references", { s
   t.after(async () => {
     await db.delete(aiUsage).where(eq(aiUsage.projectId, projectId));
     await db.delete(projects).where(eq(projects.id, projectId));
-    await db.$client.end();
   });
   await db.insert(projects).values({ id: projectId, ownerId, name: "Active worker deletion" });
   assert.equal(await beginProjectDeletion(projectId, ownerId), "accepted");
@@ -97,7 +101,6 @@ test("sweep retries pending deletions and prunes expired usage for deleted proje
   t.after(async () => {
     await db.delete(aiUsage).where(eq(aiUsage.projectId, projectId));
     await db.delete(projects).where(eq(projects.id, projectId));
-    await db.$client.end();
   });
   await db.insert(projects).values({ id: projectId, ownerId, name: "Sweep deletion test" });
   await db.insert(aiUsage).values({

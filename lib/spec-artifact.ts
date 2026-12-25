@@ -1,7 +1,7 @@
 import { and, eq, isNull, sql } from "drizzle-orm";
 import { BlobNotFoundError, head, put } from "@vercel/blob";
 import { projects, projectSpecs } from "@/drizzle/schema";
-import { db } from "./db";
+import { withWorkerDb, type Transaction } from "./db-access";
 
 function specPath(projectId: string, specId: string) {
   return `specs/${projectId}/${specId}.md`;
@@ -18,10 +18,8 @@ const storage: SpecStorage = {
   }),
 };
 
-type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
-
 async function withActiveProject<T>(projectId: string, action: (tx: Transaction) => Promise<T>) {
-  return db.transaction(async tx => {
+  return withWorkerDb(async tx => {
     await tx.execute(sql`select pg_advisory_xact_lock(2, hashtext(${projectId}))`);
     const [project] = await tx.select({ id: projects.id }).from(projects)
       .where(and(eq(projects.id, projectId), isNull(projects.deletingAt))).limit(1);

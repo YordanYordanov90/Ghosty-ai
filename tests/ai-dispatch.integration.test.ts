@@ -6,6 +6,12 @@ import { projects, aiUsage, taskRuns } from "../drizzle/schema";
 
 const url = process.env.AI_TEST_DATABASE_URL;
 
+test.after(async () => {
+  if (!url) return;
+  const { db } = await import("../lib/db");
+  await db.$client.end();
+});
+
 test("dispatch recovery reconciles worker-first runs and uncertain responses", { skip: !url }, async (t) => {
   process.env.DATABASE_URL = url;
   process.env.AI_DAILY_DESIGNS = "20";
@@ -17,14 +23,14 @@ test("dispatch recovery reconciles worker-first runs and uncertain responses", {
   const user = randomUUID();
   const workerProject = randomUUID();
   const retryProject = randomUUID();
+  const retryUser = randomUUID();
   t.after(async () => {
     await db.delete(aiUsage).where(inArray(aiUsage.projectId, [workerProject, retryProject]));
     await db.delete(projects).where(inArray(projects.id, [workerProject, retryProject]));
-    await db.$client.end();
   });
   await db.insert(projects).values([
     { id: workerProject, ownerId: user, name: "Worker-first recovery" },
-    { id: retryProject, ownerId: user, name: "Lost response recovery" },
+    { id: retryProject, ownerId: retryUser, name: "Lost response recovery" },
   ]);
 
   const workerFirst = { id: randomUUID(), payload: { prompt: "worker records first" } };
@@ -45,14 +51,14 @@ test("dispatch recovery reconciles worker-first runs and uncertain responses", {
 
   const operation = { id: randomUUID(), payload: { prompt: "lost then duplicate" } };
   const recoveredRun = randomUUID();
-  const lost = await dispatchAiJob(user, retryProject, "design", async () => {
+  const lost = await dispatchAiJob(retryUser, retryProject, "design", async () => {
     throw new Error("response lost");
   }, operation);
   assert.equal(lost.status, 503);
   assert.equal((await lost.json()).code, "dispatch_uncertain");
-  const retry = await dispatchAiJob(user, retryProject, "design", async () => ({ id: recoveredRun }), operation);
+  const retry = await dispatchAiJob(retryUser, retryProject, "design", async () => ({ id: recoveredRun }), operation);
   assert.equal(retry.status, 202);
-  const duplicate = await dispatchAiJob(user, retryProject, "design", async () => assert.fail("already tracked"), operation);
+  const duplicate = await dispatchAiJob(retryUser, retryProject, "design", async () => assert.fail("already tracked"), operation);
   assert.equal((await duplicate.json()).runId, recoveredRun);
   const [row] = await db.select().from(aiUsage).where(eq(aiUsage.id, operation.id));
   assert.equal(row.runId, recoveredRun);
@@ -71,7 +77,6 @@ test("dispatch recovery rejects definite trigger failures only before acceptance
   t.after(async () => {
     await db.delete(aiUsage).where(inArray(aiUsage.projectId, [projectId]));
     await db.delete(projects).where(eq(projects.id, projectId));
-    await db.$client.end();
   });
   await db.insert(projects).values({ id: projectId, ownerId: user, name: "Dispatch rejection" });
 

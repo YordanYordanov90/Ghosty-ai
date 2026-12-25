@@ -2,19 +2,18 @@ import { and, eq, gt, isNotNull, sql } from "drizzle-orm";
 import { BlobNotFoundError, del, head } from "@vercel/blob";
 import { LiveblocksError } from "@liveblocks/node";
 import { aiUsage, projects, projectSpecs } from "@/drizzle/schema";
-import { db } from "./db";
+import { withOwnerDb, withWorkerDb } from "./db-access";
 import { getLiveblocks } from "./liveblocks";
 import { aiLimits } from "./ai-limits";
 import { listProjectArtifactPaths } from "./project-artifact-paths";
 import { logOperationalError } from "./operational-events";
 
 export async function beginProjectDeletion(projectId: string, userId: string) {
-  return db.transaction(async tx => {
+  return withOwnerDb(userId, async tx => {
     // Share the project lock with AI reservations and canvas saves.
     await tx.execute(sql`select pg_advisory_xact_lock(2, hashtext(${projectId}))`);
     const [project] = await tx.select().from(projects).where(eq(projects.id, projectId)).limit(1);
-    if (!project) return "missing" as const;
-    if (project.ownerId !== userId) return "forbidden" as const;
+    if (!project || project.ownerId !== userId) return "forbidden" as const;
     if (!project.deletingAt) {
       await tx.update(projects).set({ deletingAt: new Date() }).where(eq(projects.id, projectId));
     }
@@ -43,7 +42,7 @@ export async function cleanupProject(
   projectId: string,
   services = { revokeRoom: revokeProjectRoom, deleteBlob: deleteBlobIfPresent },
 ) {
-  return db.transaction(async tx => {
+  return withWorkerDb(async tx => {
     const lock = await tx.execute<{ locked: boolean }>(
       sql`select pg_try_advisory_xact_lock(3, hashtext(${projectId})) as locked`,
     );
@@ -74,8 +73,8 @@ export async function cleanupProject(
 }
 
 export async function sweepProjectDeletions() {
-  const pending = await db.select({ id: projects.id }).from(projects)
-    .where(isNotNull(projects.deletingAt));
+  const pending = await withWorkerDb(tx => tx.select({ id: projects.id }).from(projects)
+    .where(isNotNull(projects.deletingAt)));
   let failed = 0;
   let waiting = 0;
   for (const project of pending) {
@@ -88,11 +87,11 @@ export async function sweepProjectDeletions() {
     }
   }
   // Keep usage through its accounting day and cooldown after the project is gone.
-  await db.delete(aiUsage).where(and(
+  await withWorkerDb(tx => tx.delete(aiUsage).where(and(
     sql`not exists (select 1 from ${projects} where ${projects.id} = ${aiUsage.projectId})`,
     sql`${aiUsage.reservedAt} < date_trunc('day', now() at time zone 'UTC') at time zone 'UTC'`,
     sql`${aiUsage.reservedAt} + ${aiLimits.cooldownSeconds} * interval '1 second' <= now()`,
     sql`${aiUsage.activeUntil} <= now()`,
-  ));
+  )));
   return { scanned: pending.length, waiting, failed };
 }

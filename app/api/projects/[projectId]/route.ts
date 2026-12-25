@@ -7,7 +7,7 @@ import { projects } from "@/drizzle/schema"
 import { beginProjectDeletion, revokeProjectRoom } from "@/lib/project-deletion"
 import type { cleanupProjectTask } from "@/trigger/project-cleanup"
 import { getOwnerAccess } from "@/lib/project-access"
-import { db } from "@/lib/db"
+import { withOwnerDb } from "@/lib/db-access"
 import { jsonError, jsonOk, NO_STORE_HEADERS } from "@/lib/api-response"
 import { logOperationalError } from "@/lib/operational-events"
 
@@ -63,19 +63,17 @@ export async function PATCH(
   }
 
   const access = await getOwnerAccess(projectId, userId)
-  if (!access) {
-    return jsonError({ status: 404, error: "Not found", code: "not_found" })
-  }
-  if (!access.canManage) {
+  if (!access?.canManage) {
     return jsonError({ status: 403, error: "Forbidden", code: "forbidden" })
   }
 
-  const [updated] = await db
+  const [updated] = await withOwnerDb(userId, tx => tx
     .update(projects)
     .set({ name: trimmedName })
     .where(eq(projects.id, projectId))
-    .returning()
+    .returning())
 
+  if (!updated) return jsonError({ status: 403, error: "Forbidden", code: "forbidden" })
   return jsonOk({ project: updated }, { headers: NO_STORE_HEADERS })
 }
 
@@ -98,7 +96,6 @@ export async function DELETE(
   const projectId = idResult.data
 
   const result = await beginProjectDeletion(projectId, userId)
-  if (result === "missing") return jsonError({ status: 404, error: "Not found", code: "not_found" })
   if (result === "forbidden") return jsonError({ status: 403, error: "Forbidden", code: "forbidden" })
 
   // Disconnect existing room members promptly. The sweep retries service failures.

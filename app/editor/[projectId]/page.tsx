@@ -5,7 +5,7 @@ import { z } from "zod"
 import { AccessDenied } from "@/components/editor/access-denied"
 import { WorkspaceLayout } from "@/components/editor/workspace-layout"
 import { projects } from "@/drizzle/schema"
-import { db } from "@/lib/db"
+import { withUserDb } from "@/lib/db-access"
 import { fetchEditorProjectsData } from "@/lib/editor-projects-data"
 import { getCurrentUserIdentity, hasProjectAccess } from "@/lib/project-access"
 import { getClerkAuthPaths } from "@/lib/clerk-auth-paths"
@@ -37,11 +37,11 @@ export default async function EditorWorkspacePage({ params }: PageProps) {
   }
 
   // Fetch project details for context (exists if access passed)
-  const [project] = await db
+  const [project] = await withUserDb(userIdentity, tx => tx
     .select({ name: projects.name })
     .from(projects)
     .where(eq(projects.id, projectId))
-    .limit(1)
+    .limit(1))
   if (!project) return <AccessDenied />
   const projectName = project.name
 

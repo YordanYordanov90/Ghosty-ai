@@ -2,7 +2,7 @@ import { and, desc, eq, isNull, ne, sql } from "drizzle-orm"
 
 import { projectCollaborators, projects } from "@/drizzle/schema"
 import { normalizeProjectEmail } from "@/lib/project-permissions"
-import { db } from "@/lib/db"
+import { withUserDb } from "@/lib/db-access"
 import type { EditorProject } from "@/types/editor-project"
 
 export interface FetchEditorProjectsParams {
@@ -21,11 +21,11 @@ export async function fetchEditorProjectsData({
   myProjects: EditorProject[]
   sharedProjects: EditorProject[]
 }> {
-  const ownedRows = await db
+  const ownedRows = await withUserDb({ userId, primaryEmail }, tx => tx
     .select()
     .from(projects)
     .where(and(eq(projects.ownerId, userId), isNull(projects.deletingAt)))
-    .orderBy(desc(projects.createdAt))
+    .orderBy(desc(projects.createdAt)))
 
   const myProjects: EditorProject[] = ownedRows.map((p) => ({
     id: p.id,
@@ -36,7 +36,7 @@ export async function fetchEditorProjectsData({
   let sharedProjects: EditorProject[] = []
   const emailNorm = normalizeProjectEmail(primaryEmail)
   if (emailNorm) {
-    const sharedRows = await db
+    const sharedRows = await withUserDb({ userId, primaryEmail }, tx => tx
       .select({ project: projects })
       .from(projectCollaborators)
       .innerJoin(
@@ -50,7 +50,7 @@ export async function fetchEditorProjectsData({
           isNull(projects.deletingAt),
         ),
       )
-      .orderBy(desc(projects.createdAt))
+      .orderBy(desc(projects.createdAt)))
 
     sharedProjects = sharedRows.map((row) => ({
       id: row.project.id,

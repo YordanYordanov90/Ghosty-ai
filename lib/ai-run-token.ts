@@ -4,8 +4,7 @@ import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 
 import { taskRuns } from "@/drizzle/schema";
-import { db } from "@/lib/db";
-import { hasProjectAccess } from "@/lib/project-access";
+import { hasProjectAccess, withCurrentUserDb } from "@/lib/project-access";
 import { devDetail, jsonError, jsonOk } from "@/lib/api-response";
 
 const bodySchema = z.object({
@@ -40,11 +39,11 @@ export async function issueRunToken(request: Request) {
 
   const { runId } = parsed.data;
 
-  const [record] = await db
+  const [record] = await withCurrentUserDb(tx => tx
     .select()
     .from(taskRuns)
     .where(and(eq(taskRuns.runId, runId), eq(taskRuns.ownerId, userId)))
-    .limit(1);
+    .limit(1));
 
   if (!record) return forbidden();
 

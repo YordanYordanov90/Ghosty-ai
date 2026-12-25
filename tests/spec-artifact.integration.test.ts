@@ -6,6 +6,13 @@ import { BlobNotFoundError } from "@vercel/blob";
 import { projects, projectSpecs } from "../drizzle/schema";
 
 const url = process.env.AI_TEST_DATABASE_URL;
+
+test.after(async () => {
+  if (!url) return;
+  const { db } = await import("../lib/db");
+  await db.$client.end();
+});
+
 test("a spec recovers the same artifact after upload or index interruption", { skip: !url }, async (t) => {
   process.env.DATABASE_URL = url;
   const { db } = await import("../lib/db");
@@ -27,7 +34,6 @@ test("a spec recovers the same artifact after upload or index interruption", { s
   };
   t.after(async () => {
     await db.delete(projects).where(eq(projects.id, projectId));
-    await db.$client.end();
   });
   await db.insert(projects).values({ id: projectId, ownerId: "test-owner", name: "Spec test" });
   assert.equal(await recoverSpecArtifact(projectId, specId, storage), null);
@@ -59,7 +65,6 @@ test("each operation keeps a stable spec identity across recovery", { skip: !url
   t.after(async () => {
     await db.delete(projectSpecs).where(eq(projectSpecs.projectId, projectId));
     await db.delete(projects).where(eq(projects.id, projectId));
-    await db.$client.end();
   });
   await db.insert(projects).values({ id: projectId, ownerId: "test-owner", name: "Stable spec identity" });
 
@@ -103,7 +108,6 @@ test("spec recovery repairs a missing index after the blob upload succeeds", { s
   t.after(async () => {
     await db.delete(projectSpecs).where(eq(projectSpecs.projectId, projectId));
     await db.delete(projects).where(eq(projects.id, projectId));
-    await db.$client.end();
   });
   await db.insert(projects).values({ id: projectId, ownerId: "test-owner", name: "Index repair" });
 

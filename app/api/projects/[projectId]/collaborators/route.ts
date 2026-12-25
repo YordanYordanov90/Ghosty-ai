@@ -3,7 +3,7 @@ import { and, eq } from "drizzle-orm"
 import { z } from "zod"
 
 import { projectCollaborators } from "@/drizzle/schema"
-import { db } from "@/lib/db"
+import { withUserDb } from "@/lib/db-access"
 import { getCurrentUserIdentity, getOwnerAccess, getProjectAccess } from "@/lib/project-access"
 import { jsonError, jsonOk, NO_STORE_HEADERS } from "@/lib/api-response"
 
@@ -114,14 +114,14 @@ export async function GET(
     return jsonError({ status: 403, error: "Forbidden", code: "forbidden" })
   }
 
-  const collaboratorRows = await db
+  const collaboratorRows = await withUserDb(identity, tx => tx
     .select({
       collaboratorEmail: projectCollaborators.collaboratorEmail,
       createdAt: projectCollaborators.createdAt,
     })
     .from(projectCollaborators)
     .where(eq(projectCollaborators.projectId, projectId))
-    .orderBy(projectCollaborators.createdAt)
+    .orderBy(projectCollaborators.createdAt))
 
   const [collaborators, owner] = await Promise.all([
     enrichCollaboratorsWithClerk(collaboratorRows),
@@ -152,10 +152,7 @@ export async function POST(
   const projectId = idResult.data
 
   const access = await getOwnerAccess(projectId, userId)
-  if (!access) {
-    return jsonError({ status: 404, error: "Not found", code: "not_found" })
-  }
-  if (!access.canManage) {
+  if (!access?.canManage) {
     return jsonError({ status: 403, error: "Forbidden", code: "forbidden" })
   }
 
@@ -171,10 +168,10 @@ export async function POST(
   }
   const email = parsed.data.email.trim().toLowerCase()
 
-  await db
+  await withUserDb({ userId, primaryEmail: null }, tx => tx
     .insert(projectCollaborators)
     .values({ projectId, collaboratorEmail: email })
-    .onConflictDoNothing()
+    .onConflictDoNothing())
 
   return jsonOk({ success: true }, { status: 201, headers: NO_STORE_HEADERS })
 }
@@ -198,10 +195,7 @@ export async function DELETE(
   const projectId = idResult.data
 
   const access = await getOwnerAccess(projectId, userId)
-  if (!access) {
-    return jsonError({ status: 404, error: "Not found", code: "not_found" })
-  }
-  if (!access.canManage) {
+  if (!access?.canManage) {
     return jsonError({ status: 403, error: "Forbidden", code: "forbidden" })
   }
 
@@ -212,14 +206,14 @@ export async function DELETE(
     return jsonError({ status: 400, error: "Invalid email", code: "invalid_email" })
   }
 
-  await db
+  await withUserDb({ userId, primaryEmail: null }, tx => tx
     .delete(projectCollaborators)
     .where(
       and(
         eq(projectCollaborators.projectId, projectId),
         eq(projectCollaborators.collaboratorEmail, emailResult.data),
       ),
-    )
+    ))
 
   return new Response(null, { status: 204 })
 }

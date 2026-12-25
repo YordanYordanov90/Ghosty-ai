@@ -54,7 +54,7 @@ Record pass/fail and date in the table below. Scenarios match [product expectati
 
 Rehearse on staging before production. Checked items below were verified from the repository on **15 December 2026**; runtime steps still require your staging/production credentials.
 
-1. **Migrations** — Drizzle journal includes `0000` through `0008` (`0008_nasty_spitfire`). Apply in order with `npm run db:migrate` on the target database.
+1. **Migrations** — Drizzle journal includes `0000` through `0009` (`0009_project_rls`). Verify the target and restore point. Apply in order with `npm run db:migrate`. Check [runtime role grants](architecture.md#database-row-security) and verify all five tables enforce RLS under the intended web and worker logins. Run the integration suite only on disposable data.
 2. **Pause AI** — Stop new submissions (comms or maintenance). No feature flag in app; use process discipline.
 3. **Drain jobs** — Wait for in-flight Trigger.dev runs to finish or cancel from the dashboard.
 4. **Deploy workers** — `npm run trigger:deploy` publishes tasks under `trigger/`:

@@ -4,7 +4,15 @@ import test from "node:test";
 import { eq } from "drizzle-orm";
 import { projects } from "../drizzle/schema";
 
+const identity = { userId: "test-owner", primaryEmail: null };
 const url = process.env.AI_TEST_DATABASE_URL;
+
+test.after(async () => {
+  if (!url) return;
+  const { db } = await import("../lib/db");
+  await db.$client.end();
+});
+
 test("canvas revisions reject reordered saves and preserve the authoritative graph", { skip: !url }, async (t) => {
   process.env.DATABASE_URL = url;
   const { db } = await import("../lib/db");
@@ -12,7 +20,6 @@ test("canvas revisions reject reordered saves and preserve the authoritative gra
   const id = randomUUID();
   t.after(async () => {
     await db.delete(projects).where(eq(projects.id, id));
-    await db.$client.end();
   });
   await db.insert(projects).values({ id, ownerId: "test-owner", name: "Canvas test" });
   const node = { id: "n", position: { x: 1, y: 2 }, data: { label: "API", shape: "rectangle", color: "#123" } };
@@ -24,17 +31,17 @@ test("canvas revisions reject reordered saves and preserve the authoritative gra
   };
   const graph = { nodes: [node], edges: [] };
   const results = await Promise.all([
-    saveCanvasSnapshot(id, 0, graph, services),
-    saveCanvasSnapshot(id, 0, graph, services),
+    saveCanvasSnapshot(identity, id, 0, graph, services),
+    saveCanvasSnapshot(identity, id, 0, graph, services),
   ]);
   assert.equal(results.filter(result => "revision" in result).length, 1);
   assert.equal(results.filter(result => "error" in result).length, 1);
   assert.equal(writes.length, 1);
-  assert.deepEqual(await saveCanvasSnapshot(id, 1, { nodes: [], edges: [] }, services), { error: "conflict" });
+  assert.deepEqual(await saveCanvasSnapshot(identity, id, 1, { nodes: [], edges: [] }, services), { error: "conflict" });
   storage = { flow: { nodes: {}, edges: {} } } as typeof storage;
-  assert.equal((await saveCanvasSnapshot(id, 1, { nodes: [], edges: [] }, services)).revision, 2);
+  assert.equal((await saveCanvasSnapshot(identity, id, 1, { nodes: [], edges: [] }, services)).revision, 2);
   assert.deepEqual(JSON.parse(writes[1]), { nodes: [], edges: [] });
-  await assert.rejects(() => saveCanvasSnapshot(id, 2, { nodes: [], edges: [] }, {
+  await assert.rejects(() => saveCanvasSnapshot(identity, id, 2, { nodes: [], edges: [] }, {
     ...services, putSnapshot: async () => { throw new Error("offline"); },
   }));
   const [project] = await db.select().from(projects).where(eq(projects.id, id));
@@ -48,7 +55,6 @@ test("canvas save rejects invalid shared graphs", { skip: !url }, async (t) => {
   const id = randomUUID();
   t.after(async () => {
     await db.delete(projects).where(eq(projects.id, id));
-    await db.$client.end();
   });
   await db.insert(projects).values({ id, ownerId: "test-owner", name: "Invalid canvas test" });
   const badNode = {
@@ -63,7 +69,7 @@ test("canvas save rejects invalid shared graphs", { skip: !url }, async (t) => {
   };
   const graph = { nodes: [badNode], edges: [] as never[] };
   assert.deepEqual(
-    await saveCanvasSnapshot(id, 0, graph, services),
+    await saveCanvasSnapshot(identity, id, 0, graph, services),
     { error: "invalid" },
   );
   assert.equal((await db.select().from(projects).where(eq(projects.id, id)))[0].canvasRevision, 0);
@@ -76,7 +82,6 @@ test("canvas save rejects stale revisions and graphs that lag Liveblocks", { ski
   const id = randomUUID();
   t.after(async () => {
     await db.delete(projects).where(eq(projects.id, id));
-    await db.$client.end();
   });
   await db.insert(projects).values({ id, ownerId: "test-owner", name: "Two editor canvas test" });
   const nodeV1 = { id: "n", position: { x: 1, y: 2 }, data: { label: "API", shape: "rectangle", color: "#123" } };
@@ -90,23 +95,23 @@ test("canvas save rejects stale revisions and graphs that lag Liveblocks", { ski
       return { url: "canvas-test" };
     },
   };
-  const editorOne = await saveCanvasSnapshot(id, 0, { nodes: [nodeV1], edges: [] }, services);
+  const editorOne = await saveCanvasSnapshot(identity, id, 0, { nodes: [nodeV1], edges: [] }, services);
   assert.equal("revision" in editorOne && editorOne.revision, 1);
   assert.equal(writes.length, 1);
 
   assert.deepEqual(
-    await saveCanvasSnapshot(id, 0, { nodes: [nodeV1], edges: [] }, services),
+    await saveCanvasSnapshot(identity, id, 0, { nodes: [nodeV1], edges: [] }, services),
     { error: "conflict" },
   );
 
   storage = { flow: { nodes: { n: nodeV2 }, edges: {} } };
   assert.deepEqual(
-    await saveCanvasSnapshot(id, 1, { nodes: [nodeV1], edges: [] }, services),
+    await saveCanvasSnapshot(identity, id, 1, { nodes: [nodeV1], edges: [] }, services),
     { error: "conflict" },
   );
   assert.equal(writes.length, 1);
 
-  const editorTwo = await saveCanvasSnapshot(id, 1, { nodes: [nodeV2], edges: [] }, services);
+  const editorTwo = await saveCanvasSnapshot(identity, id, 1, { nodes: [nodeV2], edges: [] }, services);
   assert.equal("revision" in editorTwo && editorTwo.revision, 2);
   assert.deepEqual(JSON.parse(writes[1]).nodes[0].position, { x: 9, y: 2 });
 });

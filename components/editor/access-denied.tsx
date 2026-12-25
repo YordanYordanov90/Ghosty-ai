@@ -29,7 +29,7 @@ export function AccessDenied() {
           You do not have permission to access this project workspace.
         </p>
         <p className="mt-6 text-xs leading-snug text-faint">
-          Request access from project owner or return to your editor hub.
+          If you were invited, make sure the invited address is your verified primary email.
         </p>
         <Link href="/editor" className="mt-6 inline-flex">
           <Button className="gap-2">

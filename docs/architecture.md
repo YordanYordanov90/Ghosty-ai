@@ -26,7 +26,7 @@ flowchart LR
 
 | Concern | Authoritative code and responsibility |
 | --- | --- |
-| Identity and membership | `proxy.ts`, `lib/project-access.ts` and the role rules in `lib/project-permissions.ts`. Clerk user IDs identify owners. Collaborators match by normalized email. |
+| Identity and membership | `proxy.ts`, `lib/project-access.ts` and the role rules in `lib/project-permissions.ts`. Clerk user IDs identify owners. Both editor listings and workspace access match invitations against the normalized, verified primary email from Clerk. Secondary addresses never grant access. |
 | Metadata | `drizzle/schema.ts` defines projects, collaborators, task runs, AI usage and specs. `lib/db.ts` uses a Node.js pg pool. `drizzle.config.ts` selects `drizzle/migrations/` for migration history. |
 | Live diagram | The Liveblocks room keyed by project UUID owns the active graph. `liveblocks.config.ts` and `types/canvas.ts` describe collaborative and graph types. `components/editor/starter-templates.ts` supplies static graphs. |
 | Presentation | `components/editor/workspace-layout.tsx` composes the editor. `app/globals.css` defines theme tokens and `NODE_COLORS` in `types/canvas.ts` pairs node and text colors. |
@@ -40,6 +40,25 @@ flowchart LR
 `app/editor/page.tsx` uses `lib/editor-projects-data.ts` for the owned and shared lists. The projects GET handler lists owned projects only. The workspace page checks the project UUID and membership before rendering. Project and AI handlers perform their own authentication so fetch callers can receive JSON errors. The proxy alone does not establish membership.
 
 The owner controls rename, deletion and membership changes. Members can obtain a room session through `app/api/liveblocks-auth/route.ts`. The handler checks membership before granting full access to that project room. Spec preview and download check membership and match both project and spec IDs before reading private content.
+
+### Database row security
+
+Migration [0009](../drizzle/migrations/0009_project_rls.sql) enables and forces RLS on the five application tables. Drizzle tracks enablement in the schema. The migration owns the policies, grants and membership function. Use migrations for schema changes. The membership function runs as the migration owner with a fixed search path so the collaborator lookup cannot recurse through the project policy.
+
+[Database access](../lib/db-access.ts) selects a role inside each transaction. User ID and normalized verified email come from server-side Clerk identity. They expire with the transaction. Never accept these settings from request data. The database trusts the backend to establish identity. Keep application authorization in place, including the checks before Blob, Liveblocks and Trigger calls.
+
+| Role | Scope |
+| --- | --- |
+| `ghosty_web` | Active member reads, own project creation, canvas updates and owner-controlled invites. Usage and run reads require both membership and requester identity. |
+| `ghosty_manage` | Owner-only rename and deletion marking. Repeated deletion can find the owner's pending project. |
+| `ghosty_dispatch` | Trusted AI dispatch after the handler checks membership. Cross-project usage accounting, active project IDs, reservations and run recording. |
+| `ghosty_worker` | Trusted background jobs. Read projects and artifacts, index specs, update usage, record runs and clean up pending deletions and expired orphan usage. |
+
+RLS hides inaccessible rows. Collaborator listing returns 404 for an invisible project. Owner-only mutations return 403 for unavailable or unauthorized projects. These responses avoid distinguishing unknown IDs from inaccessible projects.
+
+Use PostgreSQL 16 or newer. The migration login requires role creation and RLS bypass for the membership function. Each role is a cluster-wide, non-login role. The migration grants the applying account permission to switch roles for verification. A separate web login needs SET permission on web, manage and dispatch. A separate Trigger login needs SET permission on worker. Use non-inheriting, non-owner logins without BYPASSRLS or role administration. Never grant these roles to browser clients. An owner connection with BYPASSRLS can still read outside these wrappers. ESLint guards against direct application imports of the pool. Tests and administrative scripts use the raw pool for fixtures and audits.
+
+On Neon development, `ghosty_dev_web` can switch to `ghosty_web`, `ghosty_manage` and `ghosty_dispatch`. Only `ghosty_dev_worker` of the two runtime logins can switch to `ghosty_worker`. Neither inherits table privileges. The credentials are development-specific and provisioned outside migrations. See [local setup](../README.md) for environment files.
 
 ### Collaborative editing and recovery
 

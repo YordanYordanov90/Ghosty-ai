@@ -36,7 +36,7 @@ export const projects = pgTable(
     index("projects_owner_id_idx").on(table.ownerId),
     index("projects_created_at_idx").on(table.createdAt),
   ],
-)
+).enableRLS()
 
 export const projectCollaborators = pgTable(
   "project_collaborators",
@@ -59,7 +59,7 @@ export const projectCollaborators = pgTable(
       table.createdAt,
     ),
   ],
-)
+).enableRLS()
 
 export const projectsRelations = relations(projects, ({ many }) => ({
   collaborators: many(projectCollaborators),
@@ -96,7 +96,7 @@ export const taskRuns = pgTable(
       table.projectId,
     ),
   ],
-)
+).enableRLS()
 
 export const taskRunsRelations = relations(taskRuns, ({ one }) => ({
   project: one(projects, {
@@ -124,7 +124,7 @@ export const projectSpecs = pgTable(
       table.createdAt,
     ),
   ],
-)
+).enableRLS()
 
 export const projectSpecsRelations = relations(projectSpecs, ({ one }) => ({
   project: one(projects, {
@@ -163,4 +163,4 @@ export const aiUsage = pgTable(
     index("ai_usage_user_active_idx").on(table.userId, table.activeUntil),
     index("ai_usage_project_active_idx").on(table.projectId, table.activeUntil),
   ],
-)
+).enableRLS()

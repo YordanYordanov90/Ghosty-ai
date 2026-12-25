@@ -4,10 +4,9 @@ import { z } from "zod";
 import { get } from "@vercel/blob";
 
 import { projects } from "@/drizzle/schema";
-import { db } from "@/lib/db";
 import { saveCanvasSnapshot } from "@/lib/canvas-save";
 import { MAX_CANVAS_BYTES, parseCanvasSnapshot } from "@/lib/canvas-snapshot-schema";
-import { hasProjectAccess } from "@/lib/project-access";
+import { getCurrentUserIdentity, hasProjectAccess, withCurrentUserDb } from "@/lib/project-access";
 import { jsonError, jsonOk, NO_STORE_HEADERS, devDetail } from "@/lib/api-response";
 import { logOperationalError, logOperationalEvent } from "@/lib/operational-events";
 
@@ -90,7 +89,9 @@ export async function PUT(
   try {
     if (!process.env.BLOB_READ_WRITE_TOKEN) return blobUnavailable();
 
-    const blob = await saveCanvasSnapshot(projectId, parsed.data.expectedRevision, {
+    const identity = await getCurrentUserIdentity();
+    if (!identity) return unauthorized();
+    const blob = await saveCanvasSnapshot(identity, projectId, parsed.data.expectedRevision, {
       nodes: parsed.data.nodes, edges: parsed.data.edges,
     });
     if ("error" in blob) {
@@ -137,11 +138,11 @@ export async function GET(
   const accessible = await hasProjectAccess(projectId);
   if (!accessible) return forbidden();
 
-  const [project] = await db
+  const [project] = await withCurrentUserDb(tx => tx
     .select({ canvasJsonPath: projects.canvasJsonPath, revision: projects.canvasRevision })
     .from(projects)
     .where(eq(projects.id, projectId))
-    .limit(1);
+    .limit(1));
 
   if (!project) {
     return jsonError({ status: 404, error: "Not found", code: "not_found" });

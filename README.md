@@ -167,7 +167,11 @@ Copy-Item .env.example .env.local
 
 ## Environment Variables
 
-Edit `.env.local` with your credentials. All variables are required for full functionality.
+Edit `.env.local` with the web service settings. Keep the two development database credentials separate and out of Git.
+
+- Next.js reads the web login's `DATABASE_URL` from `.env.development.local`. Clear any inherited shell `DATABASE_URL` before starting the app.
+- `npm run trigger:dev` explicitly loads `.env.trigger.development.local`. Set the worker login's `DATABASE_URL` there and supply `TRIGGER_PROJECT_REF` and other worker settings there or through the worker environment. The explicit file replaces automatic discovery of shared env files. Running the bare Trigger CLI can load the web login.
+- Use the migration account only for administrative commands in a separate shell. Keep `AI_TEST_DATABASE_URL` pointed at a disposable database. Do not run fixture tests on Neon development.
 
 | Variable | Description | Where to get it |
 |---|---|---|
@@ -175,7 +179,7 @@ Edit `.env.local` with your credentials. All variables are required for full fun
 | `CLERK_SECRET_KEY` | Clerk secret key | Clerk Dashboard → API Keys |
 | `NEXT_PUBLIC_CLERK_SIGN_IN_FORCE_REDIRECT_URL` | Post sign-in redirect | Set to `/editor` |
 | `NEXT_PUBLIC_CLERK_SIGN_UP_FORCE_REDIRECT_URL` | Post sign-up redirect | Set to `/editor` |
-| `DATABASE_URL` | Neon Postgres connection string | [Neon Console](https://console.neon.tech) |
+| `DATABASE_URL` | Separate Neon connection string per runtime | [Neon Console](https://console.neon.tech) |
 | `NEXT_PUBLIC_LIVEBLOCKS_PUBLIC_KEY` | Liveblocks public key | [Liveblocks Dashboard](https://liveblocks.io/dashboard) |
 | `LIVEBLOCKS_SECRET_KEY` | Liveblocks secret key | Liveblocks Dashboard → API Keys |
 | `BLOB_READ_WRITE_TOKEN` | Vercel Blob token | Vercel Dashboard → Storage → Blob |
@@ -204,7 +208,7 @@ npm run db:migrate
 npm run db:studio
 ```
 
-> **Never use `npm run db:push` in production.** Use `npm run db:migrate` only.
+> Use `npm run db:migrate` on PostgreSQL 16+ with a migration account that can create roles and bypass RLS. Schema push cannot install the [role grants and policies](docs/architecture.md#database-row-security).
 
 ### Schema Overview
 
@@ -251,9 +255,9 @@ npm run trigger:deploy
 | `generate-spec` | `trigger/generate-spec.ts` | Converts canvas snapshot into a Markdown spec |
 | `dispatch-smoke` | `trigger/dispatch-smoke.ts` | No-op task for live dispatch/idempotency verification |
 
-> Configure `OPENAI_API_KEY` and `LIVEBLOCKS_SECRET_KEY` in Trigger.dev. Both workers need the same `DATABASE_URL` as the web service. Spec generation also needs `BLOB_READ_WRITE_TOKEN`.
+> Configure `OPENAI_API_KEY` and `LIVEBLOCKS_SECRET_KEY` in Trigger.dev. Point the worker and web `DATABASE_URL` values at the same database using their [respective role grants](docs/architecture.md#database-row-security). Spec generation also needs `BLOB_READ_WRITE_TOKEN`.
 
-For rollout, apply all pending migrations through `0008` first. Pause new AI submissions and drain existing jobs, then release the web app and all workers together before resuming submissions. Earlier payloads and canvas saves lack the required operation IDs and revisions. Deploy the project cleanup and scheduled sweep tasks with the workers.
+For rollout, apply all pending migrations through `0009` first. Pause new AI submissions and drain existing jobs, then release the web app and all workers together before resuming submissions. Earlier payloads and canvas saves lack the required operation IDs and revisions. Deploy the project cleanup and scheduled sweep tasks with the workers.
 
 For concurrency tests, set `AI_TEST_DATABASE_URL` to a separate disposable PostgreSQL database with the migrations applied and run `npm test`. Without it the database tests are skipped. Dispatch recovery is covered in `tests/ai-dispatch.integration.test.ts` and `tests/ai-usage.integration.test.ts`. Operation restore and run-tracking policies are covered in `tests/ai-run-tracking.test.ts` and `tests/ai-operation.integration.test.ts`.
 

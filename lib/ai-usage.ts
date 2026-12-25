@@ -1,9 +1,7 @@
 import { and, eq, gt, gte, isNull, or, sql } from "drizzle-orm";
 import { aiUsage, projects, taskRuns } from "@/drizzle/schema";
-import { db } from "@/lib/db";
+import { withDispatchDb, withWorkerDb, type Transaction } from "./db-access";
 import { aiLimits, checkAiLimits, utcDayStart, type AiKind } from "./ai-limits";
-
-type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
 // All instances acquire these transaction-scoped locks in the same order.
 // Separate namespaces keep a project hash from colliding with a user hash.
@@ -17,7 +15,7 @@ async function lockUsage(tx: Transaction, userId: string, projectId: string) {
 }
 
 export async function reserveAiUsage(userId: string, projectId: string, kind: AiKind, operation?: { id: string; hash: string }) {
-  return db.transaction(async (tx) => {
+  return withDispatchDb(async (tx) => {
     const now = await lockUsage(tx, userId, projectId);
     const [project] = await tx.select({ id: projects.id }).from(projects)
       .where(and(eq(projects.id, projectId), isNull(projects.deletingAt))).limit(1);
@@ -62,7 +60,7 @@ export async function reserveAiUsage(userId: string, projectId: string, kind: Ai
 export async function claimAiUsage(
   reservationId: string, projectId: string, kind: AiKind, runId: string,
 ) {
-  return db.transaction(async (tx) => {
+  return withWorkerDb(async (tx) => {
     const [row] = await tx.select({ userId: aiUsage.userId }).from(aiUsage)
       .where(eq(aiUsage.id, reservationId));
     if (!row) return false;
@@ -83,15 +81,15 @@ export async function claimAiUsage(
 
 export async function releaseAiUsage(reservationId: string, runId?: string) {
   // A dispatch timeout may race a successful start. Never release another run's slot.
-  await db.update(aiUsage).set({ activeUntil: sql`date_trunc('milliseconds', clock_timestamp())` }).where(and(
+  await withDispatchDb(tx => tx.update(aiUsage).set({ activeUntil: sql`date_trunc('milliseconds', clock_timestamp())` }).where(and(
     eq(aiUsage.id, reservationId),
     or(isNull(aiUsage.runId), runId ? eq(aiUsage.runId, runId) : undefined),
-  ));
+  )));
 }
 
 // The API and worker may record the run in either order.
 export async function recordAiRun(reservationId: string, runId: string, projectId: string, userId: string) {
-  await db.transaction(async tx => {
+  await withDispatchDb(async tx => {
     const updated = await tx.update(aiUsage).set({ runId }).where(and(
       eq(aiUsage.id, reservationId), eq(aiUsage.userId, userId), eq(aiUsage.projectId, projectId),
       or(isNull(aiUsage.runId), eq(aiUsage.runId, runId)),
@@ -102,36 +100,36 @@ export async function recordAiRun(reservationId: string, runId: string, projectI
 }
 
 export async function finishAiUsage(reservationId: string, runId: string, status: "completed" | "failed" | "cancelled") {
-  await db.update(aiUsage).set({ status, activeUntil: sql`date_trunc('milliseconds', clock_timestamp())` })
-    .where(and(eq(aiUsage.id, reservationId), eq(aiUsage.runId, runId)));
+  await withWorkerDb(tx => tx.update(aiUsage).set({ status, activeUntil: sql`date_trunc('milliseconds', clock_timestamp())` })
+    .where(and(eq(aiUsage.id, reservationId), eq(aiUsage.runId, runId))));
 }
 
 export async function getDesignApplyState(reservationId: string, runId: string) {
-  const [row] = await db.select({ state: aiUsage.designApplyState }).from(aiUsage)
-    .where(and(eq(aiUsage.id, reservationId), eq(aiUsage.runId, runId))).limit(1);
+  const [row] = await withWorkerDb(tx => tx.select({ state: aiUsage.designApplyState }).from(aiUsage)
+    .where(and(eq(aiUsage.id, reservationId), eq(aiUsage.runId, runId))).limit(1));
   if (!row) throw new Error("Design operation unavailable");
   return row.state;
 }
 
 export async function beginDesignApply(reservationId: string, runId: string) {
-  const rows = await db.update(aiUsage).set({ designApplyState: "applying" })
+  const rows = await withWorkerDb(tx => tx.update(aiUsage).set({ designApplyState: "applying" })
     .where(and(eq(aiUsage.id, reservationId), eq(aiUsage.runId, runId),
       eq(aiUsage.kind, "design"), isNull(aiUsage.designApplyState)))
-    .returning({ id: aiUsage.id });
+    .returning({ id: aiUsage.id }));
   if (!rows.length) throw new Error("Design application already started");
 }
 
 export async function confirmDesignApply(reservationId: string, runId: string) {
-  const rows = await db.update(aiUsage).set({ designApplyState: "applied" })
+  const rows = await withWorkerDb(tx => tx.update(aiUsage).set({ designApplyState: "applied" })
     .where(and(eq(aiUsage.id, reservationId), eq(aiUsage.runId, runId),
-      eq(aiUsage.designApplyState, "applying"))).returning({ id: aiUsage.id });
+      eq(aiUsage.designApplyState, "applying"))).returning({ id: aiUsage.id }));
   if (!rows.length) throw new Error("Design application could not be confirmed");
 }
 
 export async function rejectAiDispatch(reservationId: string) {
-  const rows = await db.update(aiUsage).set({
+  const rows = await withDispatchDb(tx => tx.update(aiUsage).set({
     status: "failed", activeUntil: sql`date_trunc('milliseconds', clock_timestamp())`,
   }).where(and(eq(aiUsage.id, reservationId), isNull(aiUsage.runId), isNull(aiUsage.startedAt)))
-    .returning({ id: aiUsage.id });
+    .returning({ id: aiUsage.id }));
   return rows.length === 1;
 }
