@@ -15,6 +15,11 @@ async function getRunToken(kind: AiKind, runId: string): Promise<Run> {
   return { runId, token: String(result.token), pendingSince: Date.now() };
 }
 
+function forgetOperation(key: string) {
+  sessionStorage.removeItem(key);
+  sessionStorage.removeItem(`${key}:accepted`);
+}
+
 export function useAiSubmission(kind: AiKind, projectId?: string) {
   const key = projectId ? `ghosty-ai:${projectId}:${kind}` : null;
   const pending = useRef(false);
@@ -25,7 +30,7 @@ export function useAiSubmission(kind: AiKind, projectId?: string) {
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
   const clearOperation = useCallback(() => {
-    if (key) sessionStorage.removeItem(key);
+    if (key) forgetOperation(key);
     setRestored(null);
   }, [key]);
 
@@ -43,7 +48,7 @@ export function useAiSubmission(kind: AiKind, projectId?: string) {
         const result = response.ok ? (await response.json() as OperationSnapshot) : null;
         switch (resolveOperationRecovery(response.status, result, { projectId: projectId!, kind })) {
           case "clear":
-            sessionStorage.removeItem(key);
+            forgetOperation(key);
             return;
           case "retry_later":
             throw new Error("Recovery unavailable");
@@ -86,7 +91,7 @@ export function useAiSubmission(kind: AiKind, projectId?: string) {
           const previous = await fetch(`/api/ai/operations/${id}`, { cache: "no-store" });
           const operation = previous.ok ? await previous.json() : null;
           if (!previous.ok || operation?.expired) {
-            sessionStorage.removeItem(key);
+            forgetOperation(key);
             setNotice("The previous request expired. Submit again to start a new generation.");
             return;
           }
@@ -97,12 +102,17 @@ export function useAiSubmission(kind: AiKind, projectId?: string) {
           setNotice("The previous request is still being confirmed. Try again shortly.");
           return;
         }
-        if (response.status < 500 || result?.code === "trigger_rejected") sessionStorage.removeItem(key);
+        if (response.status < 500 || result?.code === "trigger_rejected") forgetOperation(key);
         setNotice(result?.error ?? "Couldn't start generation. Try again shortly.");
         return;
       }
+      // An idempotent retry can confirm the same dispatch after tracking fails.
+      const acceptedKey = `${key}:accepted`;
+      if (accepted && sessionStorage.getItem(acceptedKey) !== id) {
+        accepted();
+        sessionStorage.setItem(acceptedKey, id);
+      }
       const run = await getRunToken(kind, result.runId);
-      accepted?.();
       if (typeof result.remaining === "number") setNotice(`${result.remaining} ${kind} generations left today · Resets at midnight UTC`);
       return run;
     } catch {
