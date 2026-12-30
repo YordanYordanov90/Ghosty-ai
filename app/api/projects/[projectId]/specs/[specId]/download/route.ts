@@ -4,8 +4,7 @@ import { get } from "@vercel/blob";
 import { z } from "zod";
 
 import { projectSpecs } from "@/drizzle/schema";
-import { db } from "@/lib/db";
-import { hasProjectAccess } from "@/lib/project-access";
+import { hasProjectAccess, withCurrentUserDb } from "@/lib/project-access";
 import { devDetail, jsonError } from "@/lib/api-response";
 
 export const runtime = "nodejs";
@@ -50,11 +49,11 @@ export async function GET(
   const accessible = await hasProjectAccess(projectId);
   if (!accessible) return forbidden();
 
-  const [spec] = await db
+  const [spec] = await withCurrentUserDb(tx => tx
     .select({ filePath: projectSpecs.filePath, createdAt: projectSpecs.createdAt })
     .from(projectSpecs)
     .where(and(eq(projectSpecs.id, specId), eq(projectSpecs.projectId, projectId)))
-    .limit(1);
+    .limit(1));
 
   if (!spec) {
     return jsonError({ status: 404, error: "Not found", code: "not_found" });

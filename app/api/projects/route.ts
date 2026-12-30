@@ -1,9 +1,9 @@
 import { auth } from "@clerk/nextjs/server"
-import { desc, eq } from "drizzle-orm"
+import { and, desc, eq, isNull } from "drizzle-orm"
 import { z } from "zod"
 
 import { projects } from "@/drizzle/schema"
-import { db } from "@/lib/db"
+import { withUserDb } from "@/lib/db-access"
 import { jsonError, jsonOk, NO_STORE_HEADERS } from "@/lib/api-response"
 
 export const runtime = "nodejs"
@@ -20,11 +20,11 @@ export async function GET() {
   const { userId } = await auth()
   if (!userId) return unauthorized()
 
-  const rows = await db
+  const rows = await withUserDb({ userId, primaryEmail: null }, tx => tx
     .select()
     .from(projects)
-    .where(eq(projects.ownerId, userId))
-    .orderBy(desc(projects.createdAt))
+    .where(and(eq(projects.ownerId, userId), isNull(projects.deletingAt)))
+    .orderBy(desc(projects.createdAt)))
 
   return jsonOk({ projects: rows }, { headers: NO_STORE_HEADERS })
 }
@@ -49,10 +49,10 @@ export async function POST(request: Request) {
   const name =
     trimmed !== undefined && trimmed.length > 0 ? trimmed : "Untitled Project"
 
-  const [created] = await db
+  const [created] = await withUserDb({ userId, primaryEmail: null }, tx => tx
     .insert(projects)
     .values({ ownerId: userId, name })
-    .returning()
+    .returning())
 
   return jsonOk({ project: created }, { status: 201, headers: NO_STORE_HEADERS })
 }

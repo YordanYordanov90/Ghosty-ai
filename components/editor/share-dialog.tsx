@@ -197,6 +197,7 @@ export function ShareDialog({ share }: ShareDialogProps) {
                     />
                     <Input
                       id="share-invite-email"
+                      aria-describedby="share-email-help"
                       type="email"
                       autoComplete="email"
                       placeholder="teammate@company.com"
@@ -216,6 +217,9 @@ export function ShareDialog({ share }: ShareDialogProps) {
                     {share.inviting ? "Inviting…" : "Invite"}
                   </Button>
                 </div>
+                <p id="share-email-help" className="text-xs text-muted-foreground">
+                  Use your teammate’s verified primary email address.
+                </p>
               </form>
             </section>
           ) : null}

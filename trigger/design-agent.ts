@@ -1,13 +1,13 @@
+import { AI_MODEL_ID, generationUsage } from "@/lib/ai-observability";
+import { resumeDesignApply } from "@/lib/design-apply-policy";
+import { beginDesignApply, claimAiUsage, confirmDesignApply, finishAiUsage, getDesignApplyState } from "@/lib/ai-usage";
+import { isTransientAiError } from "@/lib/ai-retry";
 import { createOpenAI } from "@ai-sdk/openai";
 import { AbortTaskRunError, logger, metadata, schemaTask } from "@trigger.dev/sdk";
 import { LiveblocksError } from "@liveblocks/node";
 import { mutateFlow } from "@liveblocks/react-flow/node";
 import { generateText, type LanguageModel } from "ai";
-import {
-  designAgentPayloadSchema,
-  normalizeDesignAgentPayload,
-  type NormalizedDesignAgentPayload,
-} from "@/lib/design-agent-payload";
+import { designAgentTaskPayloadSchema } from "@/lib/design-agent-payload";
 import {
   applyDesignAgentActions,
   designAgentPlanSchema,
@@ -20,7 +20,7 @@ import { getLiveblocks } from "@/lib/liveblocks";
 import { postDesignAgentFeedMessage } from "@/lib/liveblocks-design-agent";
 import type { CanvasEdge, CanvasNode } from "@/types/canvas";
 
-export { designAgentPayloadSchema, type NormalizedDesignAgentPayload };
+export { designAgentTaskPayloadSchema };
 
 const SYSTEM_PROMPT = `You are Ghosty AI Architect. Convert the user's request into a concise plan of canvas mutations for a collaborative system-design canvas.
 
@@ -59,6 +59,8 @@ Fields per type (only include fields for that type):
 CRITICAL: The "type" field must be exactly one of the seven camelCase strings above. Do not use any other value.
 `;
 
+class InvalidDesignPlanError extends Error {}
+
 function extractJsonObject(text: string): unknown {
   const trimmed = text.trim();
   const fenced = /^```(?:json)?\s*([\s\S]*?)```$/m.exec(trimmed);
@@ -86,7 +88,7 @@ async function generateDesignPlan(
       ? `\nPrevious attempt failed validation: ${repairHint}\nReturn corrected JSON only. Ensure every action "type" is one of: "addNode","moveNode","resizeNode","updateNodeData","deleteNode","addEdge","deleteEdge" — exact camelCase, no other values.`
       : "";
 
-  const { text } = await generateText({
+  const { text, usage } = await generateText({
     model,
     system: SYSTEM_PROMPT + JSON_SHAPE_INSTRUCTION + repair,
     prompt: userPayloadJson,
@@ -94,10 +96,16 @@ async function generateDesignPlan(
     maxOutputTokens: 8192,
   });
 
-  const raw = extractJsonObject(text);
+  logger.info("ai_generation_usage", { kind: "design", ...generationUsage(usage) });
+  let raw: unknown;
+  try {
+    raw = extractJsonObject(text);
+  } catch {
+    throw new InvalidDesignPlanError("Response was not a JSON object.");
+  }
   const parsed = designAgentPlanSchema.safeParse(raw);
   if (!parsed.success) {
-    throw new Error(
+    throw new InvalidDesignPlanError(
       parsed.error.issues
         .map((i) => `${i.path.join(".") || "(root)"}: ${i.message}`)
         .join("; "),
@@ -111,12 +119,12 @@ async function generateDesignPlanWithRetry(
   userPayloadJson: string,
 ): Promise<DesignAgentPlan> {
   let lastErr: string | undefined;
-  for (let attempt = 0; attempt < 3; attempt++) {
+  for (let attempt = 0; attempt < 2; attempt++) {
     try {
       return await generateDesignPlan(model, userPayloadJson, lastErr);
     } catch (e) {
-      lastErr = e instanceof Error ? e.message : String(e);
-      if (attempt === 2) throw e;
+      if (!(e instanceof InvalidDesignPlanError) || attempt === 1) throw e;
+      lastErr = e.message;
     }
   }
   throw new Error("design plan generation exhausted retries");
@@ -142,11 +150,8 @@ async function snapshotCanvasJson(roomId: string) {
     const edges = flow.edges ? Object.values(flow.edges) : [];
     return { nodes, edges };
   } catch (err) {
-    logger.warn("design-agent: could not read storage snapshot", {
-      roomId,
-      error: err instanceof Error ? err.message : String(err),
-    });
-    return { nodes: [] as CanvasNode[], edges: [] as CanvasEdge[] };
+    logger.warn("design-agent: could not read storage snapshot", { roomId });
+    throw err;
   }
 }
 
@@ -229,21 +234,19 @@ async function postAiStatusMessage(
 
 export const designAgentTask = schemaTask({
   id: "design-agent",
-  schema: designAgentPayloadSchema,
-  run: async (input, { ctx }) => {
-    let job: NormalizedDesignAgentPayload;
-    try {
-      job = normalizeDesignAgentPayload(input);
-    } catch (err) {
-      throw new AbortTaskRunError(
-        err instanceof Error ? err.message : String(err),
-      );
-    }
-
+  schema: designAgentTaskPayloadSchema,
+  retry: { maxAttempts: 3, factor: 2, minTimeoutInMs: 1000, maxTimeoutInMs: 10000 },
+  onComplete: ({ payload, ctx, result }) => finishAiUsage(payload.reservationId, ctx.run.id, result.ok ? "completed" : "failed"),
+  onCancel: ({ payload, ctx }) => finishAiUsage(payload.reservationId, ctx.run.id, "cancelled"),
+  run: async (job, { ctx }) => {
+    const startedAt = Date.now();
     const runId = ctx.run.id;
+    if (!await claimAiUsage(job.reservationId, job.projectId, "design", runId)) {
+      throw new AbortTaskRunError("Generation reservation is invalid or expired.");
+    }
     const aiUserId = designAgentPresenceUserId(runId);
     const liveblocks = getLiveblocks();
-    const room = job.liveblocksRoomId;
+    const room = job.projectId;
 
     const setStatus = async (
       phase: "start" | "processing" | "complete" | "error",
@@ -253,30 +256,37 @@ export const designAgentTask = schemaTask({
       metadata.set("lastMessage", message);
       metadata.set("runId", runId);
       await Promise.allSettled([
-        postDesignAgentFeedMessage(liveblocks, room, { runId, phase, message }).catch((err) => {
-          logger.error("design-agent activity feed failed", {
-            error: err instanceof Error ? err.message : String(err),
-          });
+        postDesignAgentFeedMessage(liveblocks, room, { runId, phase, message }).catch(() => {
+          logger.error("design-agent activity feed failed", { runId });
         }),
-        postAiStatusMessage(liveblocks, room, { runId, phase, message }).catch((err) => {
-          logger.error("design-agent status feed failed", {
-            error: err instanceof Error ? err.message : String(err),
-          });
+        postAiStatusMessage(liveblocks, room, { runId, phase, message }).catch(() => {
+          logger.error("design-agent status feed failed", { runId });
         }),
       ]);
     };
 
     await setStatus("start", "Starting AI Architect…");
-    await pulseAiPresence(liveblocks, room, aiUserId, true, {
-      x: 320,
-      y: 220,
-    });
-
+    let applying = false;
     try {
+      const previous = await getDesignApplyState(job.reservationId, runId);
+      switch (resumeDesignApply(previous)) {
+        case "already_applied":
+          await setStatus("complete", "Design update complete.");
+          return { ok: true as const, runId, summary: "Design update complete.", actionCount: 0 };
+        case "uncertain":
+          applying = true;
+          throw new Error("Design application is uncertain");
+        default:
+          break;
+      }
+      await pulseAiPresence(liveblocks, room, aiUserId, true, {
+        x: 320,
+        y: 220,
+      });
       const apiKey = process.env.OPENAI_API_KEY;
       if (!apiKey) {
-        await setStatus("error", "OPENAI_API_KEY is not configured for this environment.");
-        return { ok: false as const, error: "missing_openai_key" };
+        await setStatus("error", "Design generation is unavailable.");
+        throw new AbortTaskRunError("Design generation is unavailable.");
       }
 
       await setStatus("processing", "Reading canvas and interpreting your prompt…");
@@ -302,7 +312,7 @@ export const designAgentTask = schemaTask({
       };
 
       const openai = createOpenAI({ apiKey });
-      const model = openai("gpt-4o");
+      const model = openai(AI_MODEL_ID);
 
       await pulseAiPresence(liveblocks, room, aiUserId, true, {
         x: 380,
@@ -319,6 +329,8 @@ export const designAgentTask = schemaTask({
 
       await setStatus("processing", "Applying changes to the shared canvas…");
 
+      await beginDesignApply(job.reservationId, runId);
+      applying = true;
       await mutateFlow<CanvasNode, CanvasEdge>(
         { client: liveblocks, roomId: room },
         async (flow) => {
@@ -326,7 +338,10 @@ export const designAgentTask = schemaTask({
         },
       );
 
+      await confirmDesignApply(job.reservationId, runId);
+      applying = false;
       await setStatus("complete", plan.summary || "Design update complete.");
+      logger.info("ai_generation_finished", { kind: "design", runId, durationMs: Date.now() - startedAt, outcome: "completed" });
       logger.info("design-agent completed", {
         runId,
         actionCount: plan.actions.length,
@@ -339,21 +354,28 @@ export const designAgentTask = schemaTask({
         actionCount: plan.actions.length,
       };
     } catch (err) {
-      const message =
-        err instanceof Error ? err.message : "Design agent failed unexpectedly.";
-      logger.error("design-agent failed", { runId, error: message });
-      await setStatus("error", message);
-      return { ok: false as const, runId, error: message };
+      const durationMs = Date.now() - startedAt;
+      logger.warn("ai_generation_attempt_failed", { kind: "design", runId, durationMs });
+      if (!isTransientAiError(err)) {
+        logger.info("ai_generation_finished", { kind: "design", runId, durationMs, outcome: "failed" });
+      }
+      if (applying) {
+        logger.error("design-agent application could not be confirmed", { runId });
+        await setStatus("error", "Design changes may have been applied. Review the canvas before retrying.");
+        throw new AbortTaskRunError("Design application could not be confirmed.");
+      }
+      if (isTransientAiError(err)) {
+        logger.warn("design-agent encountered a temporary failure", { runId });
+        throw err;
+      }
+      logger.error("design-agent failed", { runId });
+      await setStatus("error", "Design generation failed. Please try again.");
+      throw new AbortTaskRunError("Design generation failed. Please try again.");
     } finally {
       try {
         await clearAiPresence(liveblocks, room, aiUserId);
-      } catch (presenceErr) {
-        logger.warn("design-agent: failed to clear AI presence", {
-          error:
-            presenceErr instanceof Error
-              ? presenceErr.message
-              : String(presenceErr),
-        });
+      } catch {
+        logger.warn("design-agent: failed to clear AI presence", { runId });
       }
     }
   },

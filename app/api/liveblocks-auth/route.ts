@@ -9,9 +9,9 @@ export const runtime = "nodejs"
 
 const BodySchema = z.union([
   // Custom client payload (if we ever override authEndpoint)
-  z.object({ projectId: z.string().uuid() }),
+  z.object({ projectId: z.uuid().toLowerCase() }),
   // Liveblocks default payload when authEndpoint is a string
-  z.object({ room: z.string().uuid() }),
+  z.object({ room: z.uuid().toLowerCase() }),
 ])
 
 export async function POST(req: Request) {

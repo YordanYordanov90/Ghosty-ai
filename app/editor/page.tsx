@@ -1,26 +1,17 @@
-import { auth, currentUser } from "@clerk/nextjs/server";
 import { redirect } from "next/navigation";
 
 import { EditorShell } from "@/components/editor/editor-shell";
 import { getClerkAuthPaths } from "@/lib/clerk-auth-paths";
 import { fetchEditorProjectsData } from "@/lib/editor-projects-data";
+import { getCurrentUserIdentity } from "@/lib/project-access";
 
 export default async function EditorPage() {
-  const { userId } = await auth();
-  if (!userId) {
+  const identity = await getCurrentUserIdentity();
+  if (!identity) {
     redirect(getClerkAuthPaths().signInPath);
   }
 
-  const user = await currentUser();
-  const primaryEmail =
-    user?.primaryEmailAddress?.emailAddress ??
-    user?.emailAddresses?.[0]?.emailAddress ??
-    null;
-
-  const { myProjects, sharedProjects } = await fetchEditorProjectsData({
-    userId,
-    primaryEmail,
-  });
+  const { myProjects, sharedProjects } = await fetchEditorProjectsData(identity);
 
   return (
     <EditorShell

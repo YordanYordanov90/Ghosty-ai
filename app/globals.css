@@ -4,7 +4,7 @@
 
 @custom-variant dark (&:is(.dark *));
 
-/* Design tokens — source: context/ui-context.md (dark only) */
+/* Design tokens (dark only) */
 :root {
   color-scheme: dark;
 

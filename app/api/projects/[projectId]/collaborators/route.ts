@@ -1,10 +1,10 @@
 import { auth, clerkClient } from "@clerk/nextjs/server"
-import { and, eq, sql } from "drizzle-orm"
+import { and, eq } from "drizzle-orm"
 import { z } from "zod"
 
-import { projectCollaborators, projects } from "@/drizzle/schema"
-import { db } from "@/lib/db"
-import { getCurrentUserIdentity } from "@/lib/project-access"
+import { projectCollaborators } from "@/drizzle/schema"
+import { withUserDb } from "@/lib/db-access"
+import { getCurrentUserIdentity, getOwnerAccess, getProjectAccess } from "@/lib/project-access"
 import { jsonError, jsonOk, NO_STORE_HEADERS } from "@/lib/api-response"
 
 export const runtime = "nodejs"
@@ -17,45 +17,6 @@ const inviteBodySchema = z.object({
 
 function unauthorized() {
   return jsonError({ status: 401, error: "Unauthorized", code: "unauthorized" })
-}
-
-async function getProjectForUser(projectId: string, userId: string, email: string | null) {
-  const [project] = await db
-    .select({
-      id: projects.id,
-      ownerId: projects.ownerId,
-    })
-    .from(projects)
-    .where(eq(projects.id, projectId))
-    .limit(1)
-
-  if (!project) {
-    return { project: null, canView: false, canManage: false }
-  }
-
-  const isOwner = project.ownerId === userId
-  if (isOwner) {
-    return { project, canView: true, canManage: true }
-  }
-
-  const emailNorm = email?.trim().toLowerCase() ?? null
-  if (!emailNorm) {
-    return { project, canView: false, canManage: false }
-  }
-
-  const [collaborator] = await db
-    .select({ projectId: projectCollaborators.projectId })
-    .from(projectCollaborators)
-    .where(
-      and(
-        eq(projectCollaborators.projectId, projectId),
-        sql`lower(${projectCollaborators.collaboratorEmail}) = ${emailNorm}`,
-      ),
-    )
-    .limit(1)
-
-  const canView = Boolean(collaborator)
-  return { project, canView, canManage: false }
 }
 
 interface ShareOwnerPayload {
@@ -145,26 +106,22 @@ export async function GET(
   }
   const projectId = idResult.data
 
-  const access = await getProjectForUser(
-    projectId,
-    identity.userId,
-    identity.primaryEmail,
-  )
-  if (!access.project) {
+  const access = await getProjectAccess(projectId, identity)
+  if (!access) {
     return jsonError({ status: 404, error: "Not found", code: "not_found" })
   }
   if (!access.canView) {
     return jsonError({ status: 403, error: "Forbidden", code: "forbidden" })
   }
 
-  const collaboratorRows = await db
+  const collaboratorRows = await withUserDb(identity, tx => tx
     .select({
       collaboratorEmail: projectCollaborators.collaboratorEmail,
       createdAt: projectCollaborators.createdAt,
     })
     .from(projectCollaborators)
     .where(eq(projectCollaborators.projectId, projectId))
-    .orderBy(projectCollaborators.createdAt)
+    .orderBy(projectCollaborators.createdAt))
 
   const [collaborators, owner] = await Promise.all([
     enrichCollaboratorsWithClerk(collaboratorRows),
@@ -194,15 +151,8 @@ export async function POST(
   }
   const projectId = idResult.data
 
-  const [project] = await db
-    .select({ ownerId: projects.ownerId })
-    .from(projects)
-    .where(eq(projects.id, projectId))
-    .limit(1)
-  if (!project) {
-    return jsonError({ status: 404, error: "Not found", code: "not_found" })
-  }
-  if (project.ownerId !== userId) {
+  const access = await getOwnerAccess(projectId, userId)
+  if (!access?.canManage) {
     return jsonError({ status: 403, error: "Forbidden", code: "forbidden" })
   }
 
@@ -218,10 +168,10 @@ export async function POST(
   }
   const email = parsed.data.email.trim().toLowerCase()
 
-  await db
+  await withUserDb({ userId, primaryEmail: null }, tx => tx
     .insert(projectCollaborators)
     .values({ projectId, collaboratorEmail: email })
-    .onConflictDoNothing()
+    .onConflictDoNothing())
 
   return jsonOk({ success: true }, { status: 201, headers: NO_STORE_HEADERS })
 }
@@ -244,15 +194,8 @@ export async function DELETE(
   }
   const projectId = idResult.data
 
-  const [project] = await db
-    .select({ ownerId: projects.ownerId })
-    .from(projects)
-    .where(eq(projects.id, projectId))
-    .limit(1)
-  if (!project) {
-    return jsonError({ status: 404, error: "Not found", code: "not_found" })
-  }
-  if (project.ownerId !== userId) {
+  const access = await getOwnerAccess(projectId, userId)
+  if (!access?.canManage) {
     return jsonError({ status: 403, error: "Forbidden", code: "forbidden" })
   }
 
@@ -263,14 +206,14 @@ export async function DELETE(
     return jsonError({ status: 400, error: "Invalid email", code: "invalid_email" })
   }
 
-  await db
+  await withUserDb({ userId, primaryEmail: null }, tx => tx
     .delete(projectCollaborators)
     .where(
       and(
         eq(projectCollaborators.projectId, projectId),
         eq(projectCollaborators.collaboratorEmail, emailResult.data),
       ),
-    )
+    ))
 
   return new Response(null, { status: 204 })
 }

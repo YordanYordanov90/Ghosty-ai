@@ -1,6 +1,7 @@
+import { AI_MODEL_ID, generationUsage } from "@/lib/ai-observability";
+import { claimAiUsage, finishAiUsage } from "@/lib/ai-usage";
 import { createOpenAI } from "@ai-sdk/openai";
 import { Liveblocks, LiveblocksError } from "@liveblocks/node";
-import { put } from "@vercel/blob";
 import {
   AbortTaskRunError,
   logger,
@@ -8,16 +9,13 @@ import {
   schemaTask,
 } from "@trigger.dev/sdk";
 import { generateText } from "ai";
-import { randomUUID } from "node:crypto";
 
 import { AI_STATUS_FEED_ID } from "@/lib/ai-status-feed-constants";
-import { projectSpecs } from "@/drizzle/schema";
-import { db } from "@/lib/db";
+import { isTransientAiError } from "@/lib/ai-retry";
+import { recoverSpecArtifact, saveSpecArtifact } from "@/lib/spec-artifact";
 import { getLiveblocks } from "@/lib/liveblocks";
 import {
-  normalizeSpecAgentPayload,
   specAgentTaskPayloadSchema,
-  type NormalizedSpecAgentPayload,
   type SpecAgentTaskPayload,
 } from "@/lib/spec-agent-payload";
 
@@ -93,7 +91,7 @@ async function postAiStatusFeedMessage(
   });
 }
 
-function buildSnapshotBrief(payload: NormalizedSpecAgentPayload) {
+function buildSnapshotBrief(payload: SpecAgentTaskPayload) {
   return {
     nodes: payload.nodes.map((n) => ({
       id: n.id,
@@ -130,33 +128,27 @@ async function publishStatus(
       phase,
       message,
     });
-  } catch (err) {
-    logger.warn("generate-spec: failed to publish ai-status-feed message", {
-      runId: ctx.runId,
-      phase,
-      error: err instanceof Error ? err.message : String(err),
-    });
+  } catch {
+    logger.warn("generate-spec: failed to publish ai-status-feed message", { runId: ctx.runId, phase });
   }
 }
 
 export const generateSpecTask = schemaTask({
   id: "generate-spec",
   schema: specAgentTaskPayloadSchema,
-  run: async (input: SpecAgentTaskPayload, { ctx }) => {
-    let job: NormalizedSpecAgentPayload;
-    try {
-      job = normalizeSpecAgentPayload(input);
-    } catch (err) {
-      throw new AbortTaskRunError(
-        err instanceof Error ? err.message : String(err),
-      );
-    }
-
+  retry: { maxAttempts: 3, factor: 2, minTimeoutInMs: 1000, maxTimeoutInMs: 10000 },
+  onComplete: ({ payload, ctx, result }) => finishAiUsage(payload.reservationId, ctx.run.id, result.ok ? "completed" : "failed"),
+  onCancel: ({ payload, ctx }) => finishAiUsage(payload.reservationId, ctx.run.id, "cancelled"),
+  run: async (job, { ctx }) => {
+    const startedAt = Date.now();
     const runId = ctx.run.id;
+    if (!await claimAiUsage(job.reservationId, job.projectId, "spec", runId)) {
+      throw new AbortTaskRunError("Generation reservation is invalid or expired.");
+    }
     const liveblocks: InstanceType<typeof Liveblocks> = getLiveblocks();
     const statusCtx: SpecStatusContext = {
       liveblocks,
-      roomId: job.liveblocksRoomId,
+      roomId: job.projectId,
       runId,
     };
 
@@ -164,12 +156,17 @@ export const generateSpecTask = schemaTask({
 
     const apiKey = process.env.OPENAI_API_KEY;
     if (!apiKey) {
-      const msg = "OPENAI_API_KEY is not configured for this environment.";
+      const msg = "Spec generation is unavailable.";
       await publishStatus(statusCtx, "error", msg);
       throw new AbortTaskRunError(msg);
     }
 
     try {
+      const recoveredId = await recoverSpecArtifact(job.projectId, job.reservationId);
+      if (recoveredId) {
+        await publishStatus(statusCtx, "complete", "Specification ready for review.");
+        return { ok: true as const, runId, projectId: job.projectId, specId: recoveredId };
+      }
       await publishStatus(
         statusCtx,
         "processing",
@@ -179,7 +176,7 @@ export const generateSpecTask = schemaTask({
       const snapshotBrief = buildSnapshotBrief(job);
 
       const openai = createOpenAI({ apiKey });
-      const model = openai("gpt-4o");
+      const model = openai(AI_MODEL_ID);
 
       const userPayloadJson = JSON.stringify({
         projectId: job.projectId,
@@ -193,7 +190,7 @@ export const generateSpecTask = schemaTask({
         "Drafting Markdown specification…",
       );
 
-      const { text } = await generateText({
+      const { text, usage } = await generateText({
         model,
         system: SYSTEM_PROMPT,
         prompt: userPayloadJson,
@@ -201,6 +198,7 @@ export const generateSpecTask = schemaTask({
         maxOutputTokens: 8192,
       });
 
+      logger.info("ai_generation_usage", { kind: "spec", runId, ...generationUsage(usage) });
       const spec = text.trim();
       if (!spec) {
         const msg = "Spec generation returned empty output.";
@@ -213,34 +211,19 @@ export const generateSpecTask = schemaTask({
       await publishStatus(statusCtx, "processing", "Saving spec for download…");
 
       if (!process.env.BLOB_READ_WRITE_TOKEN) {
-        const msg =
-          "BLOB_READ_WRITE_TOKEN is not configured for this environment.";
+        const msg = "Spec storage is unavailable.";
         await publishStatus(statusCtx, "error", msg);
         throw new AbortTaskRunError(msg);
       }
 
-      const specId = randomUUID();
-      const blob = await put(
-        `specs/${job.projectId}/${specId}.md`,
-        spec,
-        {
-          access: "private",
-          addRandomSuffix: false,
-          contentType: "text/markdown; charset=utf-8",
-        },
-      );
-
-      await db.insert(projectSpecs).values({
-        id: specId,
-        projectId: job.projectId,
-        filePath: blob.url,
-      });
+      const specId = await saveSpecArtifact(job.projectId, job.reservationId, spec);
 
       await publishStatus(
         statusCtx,
         "complete",
         "Specification ready for review.",
       );
+      logger.info("ai_generation_finished", { kind: "spec", runId, durationMs: Date.now() - startedAt, outcome: "completed" });
       logger.info("generate-spec completed", {
         runId,
         specBytes: spec.length,
@@ -252,16 +235,22 @@ export const generateSpecTask = schemaTask({
       return {
         ok: true as const,
         runId,
-        spec,
         projectId: job.projectId,
         specId,
       };
     } catch (err) {
-      const message =
-        err instanceof Error ? err.message : "Spec generation failed.";
-      logger.error("generate-spec failed", { runId, error: message });
-      await publishStatus(statusCtx, "error", message);
-      return { ok: false as const, runId, error: message };
+      const durationMs = Date.now() - startedAt;
+      logger.warn("ai_generation_attempt_failed", { kind: "spec", runId, durationMs });
+      if (!isTransientAiError(err)) {
+        logger.info("ai_generation_finished", { kind: "spec", runId, durationMs, outcome: "failed" });
+      }
+      if (isTransientAiError(err)) {
+        logger.warn("generate-spec encountered a temporary failure", { runId });
+        throw err;
+      }
+      logger.error("generate-spec failed", { runId });
+      await publishStatus(statusCtx, "error", "Spec generation failed. Please try again.");
+      throw new AbortTaskRunError("Spec generation failed. Please try again.");
     }
   },
 });
