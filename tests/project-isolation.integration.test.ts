@@ -26,8 +26,8 @@ test("project isolation across API handlers and editor listings", { skip: !url }
   let verified = true
   const effects: string[] = []
 
-  // Replace only provider boundaries before loading the real handlers and access queries.
-  t.mock.module("@clerk/nextjs/server", { namedExports: {
+  // tsx loads the handlers via CommonJS. Node 22 otherwise mocks the ESM provider entry points.
+  t.mock.module(require.resolve("@clerk/nextjs/server"), { namedExports: {
     auth: async () => ({ userId }),
     currentUser: async () => ({
       primaryEmailAddress: {
@@ -36,7 +36,7 @@ test("project isolation across API handlers and editor listings", { skip: !url }
       },
     }),
   } })
-  t.mock.module("@vercel/blob", { namedExports: {
+  t.mock.module(require.resolve("@vercel/blob"), { namedExports: {
     get: async (path: string) => {
       effects.push("read " + path)
       return { statusCode: 200, stream: new Response(path).body }
@@ -46,7 +46,7 @@ test("project isolation across API handlers and editor listings", { skip: !url }
       return { url: path }
     },
   } })
-  t.mock.module("@liveblocks/node", { namedExports: {
+  t.mock.module(require.resolve("@liveblocks/node"), { namedExports: {
     Liveblocks: class {
       createRoom(id: string) { effects.push("room " + id) }
       deleteRoom(id: string) { effects.push("delete " + id) }
@@ -62,7 +62,7 @@ test("project isolation across API handlers and editor listings", { skip: !url }
       }
     },
   } })
-  t.mock.module("@trigger.dev/sdk", { namedExports: {
+  t.mock.module(require.resolve("@trigger.dev/sdk"), { namedExports: {
     tasks: { trigger: async (name: string) => {
       effects.push(name)
       return { id: randomUUID() }
